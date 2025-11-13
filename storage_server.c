@@ -1216,6 +1216,7 @@ int main(int argc, char *argv[]) {
     printf("Starting Storage Server (NM:%d, Client:%d)...\n",
            nm_port, client_port);
 
+    init_logging("SS");
     init_storage_server(nm_port, client_port, nm_ip);
 
     // Start NM listener thread

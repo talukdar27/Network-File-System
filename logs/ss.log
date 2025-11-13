@@ -1,0 +1,21 @@
+[2025-11-13 22:03:10][SS] Storage Server initialized (NM:9001, Client:9002)
+[2025-11-13 22:03:10][SS] NM listener started on port 9001
+[2025-11-13 22:03:11][SS] Registered with Name Server successfully
+[2025-11-13 22:03:11][SS] Scanning storage directory for existing files...
+[2025-11-13 22:03:11][SS] Reported 0 existing files to Name Server
+[2025-11-13 22:03:11][SS] Storage Server started successfully on port 9002
+[2025-11-13 22:03:31][SS] Client connected: 127.0.0.1:53021 (socket 6)
+[2025-11-13 22:03:31][SS] Received operation 3 for file T.txt (socket 6)
+[2025-11-13 22:03:31][SS] File created: T.txt
+[2025-11-13 22:03:31][SS] Client disconnected (socket 6)
+[2025-11-13 22:03:39][SS] Client connected: 127.0.0.1:53026 (socket 6)
+[2025-11-13 22:03:39][SS] Received operation 4 for file T.txt (socket 6)
+[2025-11-13 22:03:39][SS] Write session started for T.txt sentence 0
+[2025-11-13 22:04:09][SS] Received ETIRW command, finalizing write
+[2025-11-13 22:04:09][SS] Built sentence: 'echo hello.'
+[2025-11-13 22:04:09][SS] File written: T.txt (sentence 0, 2 words, 11 bytes, 1 total sentences)
+[2025-11-13 22:04:09][SS] Client disconnected (socket 6)
+[2025-11-13 22:05:21][SS] Client connected: 127.0.0.1:53084 (socket 6)
+[2025-11-13 22:05:21][SS] Received operation 11 for file T.txt (socket 6)
+[2025-11-13 22:05:21][SS] File sent for execution: T.txt
+[2025-11-13 22:05:21][SS] Client disconnected (socket 6)

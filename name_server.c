@@ -1324,6 +1324,7 @@ void* handle_client(void *arg) {
 int main() {
     printf("Starting Name Server on port %d...\n", NM_PORT);
 
+    init_logging("NM");
     init_name_server();
 
     int server_sock = socket(AF_INET, SOCK_STREAM, 0);

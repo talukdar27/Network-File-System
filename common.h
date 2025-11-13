@@ -27,6 +27,11 @@
 #define MAX_WORD_LENGTH 128
 #define MAX_ACCESS_LIST 50
 
+// Logging constants
+#define LOG_DIR "logs"
+#define NM_LOG_FILE "logs/nm.log"
+#define SS_LOG_FILE "logs/ss.log"
+
 // Error codes
 #define ERR_SUCCESS 0
 #define ERR_FILE_NOT_FOUND 1
@@ -107,9 +112,11 @@ typedef struct {
     int is_active;
 } ClientInfo;
 
-// Logging function
+// Logging functions
 void log_message(const char *component, const char *format, ...);
 void get_timestamp(char *buffer, size_t size);
 const char* get_error_string(int error_code);
+void init_logging(const char *component);
+void cleanup_logging(const char *component);
 
 #endif

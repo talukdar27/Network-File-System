@@ -1,0 +1,26 @@
+[2025-11-13 22:02:45][NM] Name Server started successfully
+[2025-11-13 22:03:11][NM] Request from  (127.0.0.1:53018): operation=13, file= ¼–õ
+[2025-11-13 22:03:11][NM] Storage Server registered: 127.0.0.1:9001 (connected from 127.0.0.1:53018, client_port: 9002)
+[2025-11-13 22:03:11][NM] Client disconnected: 127.0.0.1:53018
+[2025-11-13 22:03:23][NM] Request from r (127.0.0.1:53019): operation=14, file=
+[2025-11-13 22:03:23][NM] Client registered: r (reported: 127.0.0.1:9999, actual: 127.0.0.1:53019)
+[2025-11-13 22:03:23][NM] Client disconnected: 127.0.0.1:53019
+[2025-11-13 22:03:31][NM] Request from r (127.0.0.1:53020): operation=3, file=T.txt
+[2025-11-13 22:03:31][NM] Added file T.txt to SS0 file list (total: 1)
+[2025-11-13 22:03:31][NM] File created: T.txt by r (127.0.0.1:53020) on SS0 (127.0.0.1:9002)
+[2025-11-13 22:03:31][NM] Client disconnected: 127.0.0.1:53020
+[2025-11-13 22:03:39][NM] Request from r (127.0.0.1:53025): operation=4, file=T.txt
+[2025-11-13 22:03:39][NM] Cached file: T.txt at index 0
+[2025-11-13 22:03:39][NM] Cache hit for file: T.txt
+[2025-11-13 22:03:39][NM] Response to r (127.0.0.1:53025): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-13 22:04:09][NM] Client disconnected: 127.0.0.1:53025
+[2025-11-13 22:05:21][NM] Request from r (127.0.0.1:53083): operation=11, file=T.txt
+[2025-11-13 22:05:21][NM] Cache hit for file: T.txt
+[2025-11-13 22:05:21][NM] Cache hit for file: T.txt
+[2025-11-13 22:05:21][NM] Starting to stream command output for T.txt
+[2025-11-13 22:05:21][NM] Finished streaming: 1 lines sent
+[2025-11-13 22:05:21][NM] Command process closed with exit status 0
+[2025-11-13 22:05:21][NM] Sent EXEC completion message successfully
+[2025-11-13 22:05:21][NM] Executed file T.txt for r (1 lines, exit status 0)
+[2025-11-13 22:05:21][NM] Response to r (127.0.0.1:53083): EXEC T.txt completed
+[2025-11-13 22:05:21][NM] Client disconnected: 127.0.0.1:53083
