@@ -1,0 +1,115 @@
+
+#ifndef COMMON_H
+#define COMMON_H
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <time.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <fcntl.h>
+
+#define MAX_BUFFER_SIZE 8192
+#define MAX_PATH_LENGTH 512
+#define MAX_FILENAME 256
+#define MAX_USERNAME 64
+#define MAX_CLIENTS 100
+#define MAX_STORAGE_SERVERS 50
+#define MAX_FILES 1000
+#define MAX_SENTENCE_LENGTH 2048
+#define MAX_WORD_LENGTH 128
+#define MAX_ACCESS_LIST 50
+
+// Error codes
+#define ERR_SUCCESS 0
+#define ERR_FILE_NOT_FOUND 1
+#define ERR_PERMISSION_DENIED 2
+#define ERR_FILE_EXISTS 3
+#define ERR_INVALID_OPERATION 4
+#define ERR_SERVER_ERROR 5
+#define ERR_SENTENCE_LOCKED 6
+#define ERR_INDEX_OUT_OF_RANGE 7
+#define ERR_CONNECTION_LOST 8
+#define ERR_INVALID_COMMAND 9
+
+// Operation types
+#define OP_VIEW 1
+#define OP_READ 2
+#define OP_CREATE 3
+#define OP_WRITE 4
+#define OP_DELETE 5
+#define OP_INFO 6
+#define OP_STREAM 7
+#define OP_LIST_USERS 8
+#define OP_ADD_ACCESS 9
+#define OP_REM_ACCESS 10
+#define OP_EXEC 11
+#define OP_UNDO 12
+#define OP_REGISTER_SS 13
+#define OP_REGISTER_CLIENT 14
+#define OP_ACK 15
+#define OP_ERROR 16
+
+// Access permissions
+#define ACCESS_NONE 0
+#define ACCESS_READ 1
+#define ACCESS_WRITE 2
+
+typedef struct {
+    char username[MAX_USERNAME];
+    int permission; // ACCESS_READ or ACCESS_WRITE
+} AccessEntry;
+
+typedef struct {
+    char filename[MAX_FILENAME];
+    char owner[MAX_USERNAME];
+    time_t created;
+    time_t last_modified;
+    time_t last_accessed;
+    char last_accessed_by[MAX_USERNAME];
+    long size;
+    AccessEntry access_list[MAX_ACCESS_LIST];
+    int access_count;
+    int ss_index; // Storage server index
+} FileMetadata;
+
+typedef struct {
+    int operation;
+    char username[MAX_USERNAME];
+    char filename[MAX_FILENAME];
+    char data[MAX_BUFFER_SIZE];
+    int flags; // For VIEW command flags
+    int sentence_num;
+    int word_index;
+    int error_code;
+} Message;
+
+typedef struct {
+    char ip[INET_ADDRSTRLEN];
+    int nm_port;
+    int client_port;
+    char accessible_paths[MAX_FILES][MAX_PATH_LENGTH];
+    int num_paths;
+    int is_active;
+} StorageServerInfo;
+
+typedef struct {
+    char ip[INET_ADDRSTRLEN];
+    int port;
+    char username[MAX_USERNAME];
+    int is_active;
+} ClientInfo;
+
+// Logging function
+void log_message(const char *component, const char *format, ...);
+void get_timestamp(char *buffer, size_t size);
+const char* get_error_string(int error_code);
+
+#endif
