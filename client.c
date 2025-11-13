@@ -1,6 +1,7 @@
 #include "common.h"
 #include <signal.h>
 #include <sys/time.h>
+#include <ctype.h>
 
 #define NM_IP "127.0.0.1"
 #define NM_PORT 8080
@@ -164,7 +165,6 @@ int connect_to_nm() {
         close(sock);
         return -1;
     }
-
     update_activity();
     return sock;
 }
@@ -234,7 +234,12 @@ void cmd_create(char *filename) {
     if(response.error_code == ERR_SUCCESS) {
         printf("✓ %s\n", response.data);
     } else {
-        printf("❌ Error: %s\n", get_error_string(response.error_code));
+        // Show server's error message if available, otherwise use error code string
+        if(response.data[0] != '\0') {
+            printf("❌ Error: %s\n", response.data);
+        } else {
+            printf("❌ Error: %s\n", get_error_string(response.error_code));
+        }
     }
 
     close(sock);
@@ -404,13 +409,16 @@ void cmd_write(char *filename, int sentence_num) {
             break;
         }
 
-        // Parse input
+        // Parse input - support content with spaces
         int word_idx;
-        char word_content[MAX_WORD_LENGTH];
-        if(sscanf(line, "%d %s", &word_idx, word_content) == 2) {
-            // Validate word content
-            if(strlen(word_content) >= MAX_WORD_LENGTH) {
-                printf("⚠️  Warning: Word too long (max %d characters)\n", MAX_WORD_LENGTH - 1);
+        char *space_pos = strchr(line, ' ');
+        if(space_pos && sscanf(line, "%d", &word_idx) == 1) {
+            // Extract content (everything after first space)
+            char *content_start = space_pos + 1;
+            
+            // Validate content length
+            if(strlen(content_start) >= MAX_WORD_LENGTH) {
+                printf("⚠️  Warning: Content too long (max %d characters)\n", MAX_WORD_LENGTH - 1);
                 continue;
             }
 
@@ -421,7 +429,7 @@ void cmd_write(char *filename, int sentence_num) {
             }
 
             Message update;
-            strcpy(update.data, line);
+            strcpy(update.data, line); // Send full line including spaces
 
             if(send(ss_sock, &update, sizeof(Message), 0) < 0) {
                 printf("❌ Connection lost\n");
@@ -444,7 +452,7 @@ void cmd_write(char *filename, int sentence_num) {
                 expected_index++;
             }
         } else {
-            printf("⚠️  Invalid format. Use: <index> <word>\n");
+            printf("⚠️  Invalid format. Use: <index> <content>\n");
             printf("   Or type ETIRW to finish writing.\n");
         }
 
@@ -682,20 +690,71 @@ void cmd_exec(char *filename) {
 
     printf("Executing file '%s'...\n", filename);
 
-    send(sock, &msg, sizeof(Message), 0);
-
-    Message response;
-    recv(sock, &response, sizeof(Message), 0);
-
-    if(response.error_code == ERR_SUCCESS) {
-        printf("%s", response.data);
-        if(strlen(response.data) > 0 && response.data[strlen(response.data)-1] != '\n') {
-            printf("\n");
-        }
-    } else {
-        printf("Error: %s\n", get_error_string(response.error_code));
+    if(send(sock, &msg, sizeof(Message), 0) < 0) {
+        printf("❌ Failed to send EXEC request\n");
+        close(sock);
+        return;
     }
 
+    Message response;
+    int output_received = 0;
+    int error_occurred = 0;
+
+    // Receive streaming output - server sends multiple messages
+    // Each line of output comes as a separate message with error_code = ERR_SUCCESS
+    // Final message indicates completion (may have EXEC_COMPLETE prefix or different error_code)
+    while(1) {
+        // Receive complete message - TCP may deliver partial messages, so we need to loop
+        size_t total_received = 0;
+        char *buffer = (char*)&response;
+        
+        while(total_received < sizeof(Message)) {
+            int bytes = recv(sock, buffer + total_received, sizeof(Message) - total_received, 0);
+            
+            if(bytes <= 0) {
+                if(bytes == 0) {
+                    // Connection closed by server
+                    if(!output_received && !error_occurred) {
+                        printf("❌ Connection closed by server during execution\n");
+                    }
+                } else {
+                    // recv() error
+                    if(!output_received && !error_occurred) {
+                        printf("❌ Connection lost during execution: %s\n", strerror(errno));
+                    }
+                }
+                goto exit_loop;
+            }
+            
+            total_received += bytes;
+        }
+
+        // Check if this is an error message
+        if(response.operation == OP_ERROR || 
+           (response.error_code != ERR_SUCCESS && strncmp(response.data, "EXEC_COMPLETE:", 14) != 0)) {
+            printf("❌ Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+            error_occurred = 1;
+            break;
+        }
+
+        // Check if this is the completion message
+        if(strncmp(response.data, "EXEC_COMPLETE:", 14) == 0) {
+            // Execution completed - check if command failed
+            if(response.error_code != ERR_SUCCESS) {
+                // Command executed but returned non-zero exit status
+                // Extract status from message if needed, but don't print completion message
+                // (output was already displayed)
+            }
+            break;
+        }
+
+        // This is an output line - display it
+        printf("%s", response.data);
+        fflush(stdout);
+        output_received = 1;
+    }
+
+exit_loop:
     close(sock);
     update_activity();
 }

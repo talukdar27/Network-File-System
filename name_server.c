@@ -516,6 +516,9 @@ void handle_delete(int client_sock, Message *msg) {
     pthread_mutex_unlock(&nm.lock);
 }
 
+// Forward declaration
+void update_file_size(const char *filename);
+
 void handle_view(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
@@ -829,6 +832,124 @@ void update_file_size(const char *filename) {
     }
 }
 
+// Helper function to trim whitespace from start and end of string
+static void trim_whitespace(char *str) {
+    if(!str || strlen(str) == 0) return;
+    
+    // Trim leading whitespace
+    int start = 0;
+    while(str[start] == ' ' || str[start] == '\t' || str[start] == '\n' || str[start] == '\r') {
+        start++;
+    }
+    
+    if(start > 0) {
+        memmove(str, str + start, strlen(str) - start + 1);
+    }
+    
+    // Trim trailing whitespace
+    int len = strlen(str);
+    while(len > 0 && (str[len-1] == ' ' || str[len-1] == '\t' || str[len-1] == '\n' || str[len-1] == '\r')) {
+        len--;
+    }
+    str[len] = '\0';
+}
+
+// Split content into sentences (matching storage_server.c implementation)
+static void split_into_sentences(const char *content, char sentences[][MAX_SENTENCE_LENGTH], int *count) {
+    *count = 0;
+    int sent_idx = 0;
+    int char_idx = 0;
+
+    for(int i = 0; content[i] != '\0'; i++) {
+        // Don't include the delimiter in the sentence - it marks the end
+        if(content[i] == '.' || content[i] == '!' || content[i] == '?') {
+            sentences[sent_idx][char_idx] = '\0';
+            // Trim whitespace from the sentence
+            trim_whitespace(sentences[sent_idx]);
+            sent_idx++;
+            char_idx = 0;
+
+            if(sent_idx >= MAX_FILES) break;
+        } else {
+            sentences[sent_idx][char_idx++] = content[i];
+        }
+    }
+
+    if(char_idx > 0 && sent_idx < MAX_FILES) {
+        sentences[sent_idx][char_idx] = '\0';
+        // Trim whitespace from the last sentence
+        trim_whitespace(sentences[sent_idx]);
+        sent_idx++;
+    }
+
+    *count = sent_idx;
+}
+
+// Format file content for shell execution: split sentences and join with newlines
+static int format_file_for_execution(const char *file_content, char *formatted_output, size_t output_size) {
+    // Dynamically allocate sentences array to avoid stack overflow
+    char (*sentences)[MAX_SENTENCE_LENGTH] = malloc(MAX_FILES * MAX_SENTENCE_LENGTH);
+    if(!sentences) {
+        log_message("NM", "Failed to allocate memory for sentences array");
+        formatted_output[0] = '\0';
+        return 0;
+    }
+    
+    int sentence_count;
+    split_into_sentences(file_content, sentences, &sentence_count);
+    
+    formatted_output[0] = '\0';
+    size_t current_len = 0;
+    
+    for(int i = 0; i < sentence_count; i++) {
+        size_t sentence_len = strlen(sentences[i]);
+        
+        // Check if adding this sentence would overflow
+        if(current_len + sentence_len + 2 > output_size) {
+            log_message("NM", "Warning: Formatted content exceeds buffer size, truncating");
+            break;
+        }
+        
+        // Add sentence followed by newline
+        if(i > 0) {
+            strcat(formatted_output, "\n");
+            current_len++;
+        }
+        strcat(formatted_output, sentences[i]);
+        current_len += sentence_len;
+    }
+    
+    free(sentences);
+    return sentence_count;
+}
+
+// Stream command output line-by-line to client
+static int stream_command_output(FILE *cmd_fp, int client_sock) {
+    char line[512];
+    int line_count = 0;
+    Message response;
+    
+    response.operation = OP_ACK;
+    
+    // Stream output line by line
+    while(fgets(line, sizeof(line), cmd_fp) != NULL) {
+        line_count++;
+        
+        // Send line as output chunk
+        // Use error_code = ERR_SUCCESS to indicate more data coming
+        response.error_code = ERR_SUCCESS;
+        strncpy(response.data, line, MAX_BUFFER_SIZE - 1);
+        response.data[MAX_BUFFER_SIZE - 1] = '\0';
+        
+        if(send(client_sock, &response, sizeof(Message), 0) < 0) {
+            log_message("NM", "Failed to send output line to client");
+            return -1;
+        }
+    }
+    
+    return line_count;
+}
+
 void handle_exec(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
@@ -839,6 +960,7 @@ void handle_exec(int client_sock, Message *msg) {
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -848,6 +970,7 @@ void handle_exec(int client_sock, Message *msg) {
     if(!check_permission(msg->filename, msg->username, ACCESS_READ)) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Permission denied");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -855,16 +978,35 @@ void handle_exec(int client_sock, Message *msg) {
 
     // Fetch file content directly from SS
     int ss_idx = nm.files[idx].ss_index;
+    if(ss_idx < 0 || ss_idx >= nm.ss_count) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Invalid storage server index");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+    
     StorageServerInfo *ss = &nm.storage_servers[ss_idx];
 
     // Connect to SS
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    if(ss_sock < 0) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to create socket");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+    
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(ss->client_port);
     inet_pton(AF_INET, ss->ip, &ss_addr.sin_addr);
 
     if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
+        close(ss_sock);
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to connect to Storage Server");
@@ -879,16 +1021,34 @@ void handle_exec(int client_sock, Message *msg) {
     strcpy(ss_msg.filename, msg->filename);
     strcpy(ss_msg.username, msg->username);
 
-    send(ss_sock, &ss_msg, sizeof(Message), 0);
+    if(send(ss_sock, &ss_msg, sizeof(Message), 0) < 0) {
+        close(ss_sock);
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to send request to Storage Server");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
 
     Message ss_response;
-    recv(ss_sock, &ss_response, sizeof(Message), 0);
+    int recv_bytes = recv(ss_sock, &ss_response, sizeof(Message), 0);
     close(ss_sock);
+
+    if(recv_bytes <= 0) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to receive response from Storage Server");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
 
     if(ss_response.error_code != ERR_SUCCESS) {
         response.operation = OP_ERROR;
         response.error_code = ss_response.error_code;
-        strcpy(response.data, ss_response.data);
+        strncpy(response.data, ss_response.data, MAX_BUFFER_SIZE - 1);
+        response.data[MAX_BUFFER_SIZE - 1] = '\0';
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -896,51 +1056,102 @@ void handle_exec(int client_sock, Message *msg) {
 
     pthread_mutex_unlock(&nm.lock);
 
-    // Now execute the file content
-    char output[MAX_BUFFER_SIZE] = "";
-    char temp_file[64];
-    sprintf(temp_file, "/tmp/nfs_exec_%ld.sh", time(NULL));
-
-    FILE *fp = fopen(temp_file, "w");
-    if(fp) {
-        // Convert sentence delimiters to newlines
-        char formatted_content[MAX_BUFFER_SIZE];
-        int j = 0;
-        for(int i = 0; ss_response.data[i] != '\0' && j < MAX_BUFFER_SIZE - 1; i++) {
-            if(ss_response.data[i] == '.' || ss_response.data[i] == '!' || ss_response.data[i] == '?') {
-                formatted_content[j++] = '\n';
-                // Skip trailing space
-                if(ss_response.data[i+1] == ' ') i++;
-            } else {
-                formatted_content[j++] = ss_response.data[i];
-            }
+    // Format file content for execution (split sentences, join with newlines)
+    char formatted_content[MAX_BUFFER_SIZE];
+    int sentence_count = format_file_for_execution(ss_response.data, formatted_content, sizeof(formatted_content));
+    
+    if(sentence_count == 0) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_INVALID_OPERATION;
+        strcpy(response.data, "File is empty or contains no valid sentences");
+        if(send(client_sock, &response, sizeof(Message), 0) < 0) {
+            log_message("NM", "Failed to send error response for empty file");
         }
-        formatted_content[j] = '\0';
-
-        fprintf(fp, "%s", formatted_content);
-        fclose(fp);
-
-        char exec_cmd[MAX_PATH_LENGTH];
-        sprintf(exec_cmd, "bash %s 2>&1", temp_file);
-
-        fp = popen(exec_cmd, "r");
-        if(fp) {
-            char line[256];
-            while(fgets(line, sizeof(line), fp)) {
-                strcat(output, line);
-            }
-            pclose(fp);
-        }
-
-        remove(temp_file);
+        return;
     }
 
-    response.operation = OP_ACK;
-    response.error_code = ERR_SUCCESS;
-    strncpy(response.data, output, MAX_BUFFER_SIZE - 1);
-    send(client_sock, &response, sizeof(Message), 0);
+    // Create temporary script file
+    char temp_file[128];
+    sprintf(temp_file, "/tmp/nfs_exec_%ld_%d.sh", time(NULL), getpid());
 
-    log_message("NM", "Executed file %s for %s", msg->filename, msg->username);
+    FILE *fp = fopen(temp_file, "w");
+    if(!fp) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        sprintf(response.data, "Failed to create temporary file: %s", strerror(errno));
+        send(client_sock, &response, sizeof(Message), 0);
+        return;
+    }
+
+    // Write formatted content to temp file
+    if(fprintf(fp, "%s\n", formatted_content) < 0) {
+        fclose(fp);
+        remove(temp_file);
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to write to temporary file");
+        send(client_sock, &response, sizeof(Message), 0);
+        return;
+    }
+    fclose(fp);
+
+    // Execute the script and stream output
+    char exec_cmd[MAX_PATH_LENGTH];
+    sprintf(exec_cmd, "bash %s 2>&1", temp_file);
+
+    fp = popen(exec_cmd, "r");
+    if(!fp) {
+        remove(temp_file);
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        sprintf(response.data, "Failed to execute command: %s", strerror(errno));
+        send(client_sock, &response, sizeof(Message), 0);
+        return;
+    }
+
+    // Stream output line by line to client
+    log_message("NM", "Starting to stream command output for %s", msg->filename);
+    int lines_sent = stream_command_output(fp, client_sock);
+    log_message("NM", "Finished streaming: %d lines sent", lines_sent);
+    
+    int exit_status = pclose(fp);
+    log_message("NM", "Command process closed with exit status %d", exit_status);
+    
+    // Clean up temp file
+    remove(temp_file);
+
+    // Always send final completion message, even if no output was produced
+    response.operation = OP_ACK;
+    if(lines_sent < 0) {
+        // Error occurred during streaming
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "EXEC_COMPLETE: Error occurred while streaming output");
+    } else if(exit_status == -1) {
+        // pclose() failed
+        response.error_code = ERR_SERVER_ERROR;
+        sprintf(response.data, "EXEC_COMPLETE: Failed to close command process (%d lines sent)", lines_sent);
+    } else if(exit_status != 0) {
+        // Command failed - send error indication
+        response.error_code = ERR_SERVER_ERROR;
+        sprintf(response.data, "EXEC_COMPLETE: Command exited with status %d (%d lines sent)", exit_status, lines_sent);
+    } else {
+        // Command succeeded
+        response.error_code = ERR_SUCCESS;
+        sprintf(response.data, "EXEC_COMPLETE: Command executed successfully (%d lines sent)", lines_sent);
+    }
+    
+    // Send final completion message - critical that this always happens
+    ssize_t sent_bytes = send(client_sock, &response, sizeof(Message), 0);
+    if(sent_bytes < 0) {
+        log_message("NM", "Failed to send EXEC completion message to client: %s", strerror(errno));
+    } else if(sent_bytes != sizeof(Message)) {
+        log_message("NM", "Partial send of EXEC completion message: %zd/%zu bytes", sent_bytes, sizeof(Message));
+    } else {
+        log_message("NM", "Sent EXEC completion message successfully");
+    }
+
+    log_message("NM", "Executed file %s for %s (%d lines, exit status %d)", 
+                msg->filename, msg->username, lines_sent, exit_status);
 }
 
 void* handle_client(void *arg) {

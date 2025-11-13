@@ -107,6 +107,38 @@ void release_client_locks(int client_sock) {
     }
 }
 
+// Update lock indices when sentences are split/inserted
+// This is called when sentence at 'split_sentence_num' splits into 'new_count' sentences
+// Sentences after split_sentence_num need to shift forward by (new_count - 1)
+void update_locks_after_split(const char *filename, int split_sentence_num, int new_count) {
+    pthread_mutex_lock(&ss.global_lock);
+    
+    int shift_amount = new_count - 1; // How many positions to shift
+    
+    for(int i = 0; i < ss.lock_count; i++) {
+        if(strcmp(ss.sentence_locks[i].filename, filename) == 0) {
+            // If lock is on a sentence after the split point, shift it forward
+            if(ss.sentence_locks[i].sentence_num > split_sentence_num) {
+                int new_sentence_num = ss.sentence_locks[i].sentence_num + shift_amount;
+                if(new_sentence_num < MAX_FILES) {
+                    log_message("SS", "Updating lock for %s: sentence %d -> %d (split at %d)",
+                                filename, ss.sentence_locks[i].sentence_num, new_sentence_num, split_sentence_num);
+                    ss.sentence_locks[i].sentence_num = new_sentence_num;
+                } else {
+                    // Lock is now out of bounds, release it
+                    log_message("SS", "Releasing lock for %s sentence %d (out of bounds after split)",
+                                filename, ss.sentence_locks[i].sentence_num);
+                    pthread_mutex_unlock(&ss.sentence_locks[i].lock);
+                    ss.sentence_locks[i].client_sock = -1;
+                    ss.sentence_locks[i].lock_time = 0;
+                }
+            }
+        }
+    }
+    
+    pthread_mutex_unlock(&ss.global_lock);
+}
+
 void handle_create(int client_sock, Message *msg) {
     char filepath[MAX_PATH_LENGTH];
     get_file_path(msg->filename, filepath);
@@ -158,25 +190,68 @@ void handle_read(int client_sock, Message *msg) {
     log_message("SS", "File read: %s", msg->filename);
 }
 
+// Helper function to trim whitespace from start and end of string
+void trim_whitespace(char *str) {
+    if(!str || strlen(str) == 0) return;
+    
+    // Trim leading whitespace
+    int start = 0;
+    while(str[start] == ' ' || str[start] == '\t' || str[start] == '\n' || str[start] == '\r') {
+        start++;
+    }
+    
+    if(start > 0) {
+        memmove(str, str + start, strlen(str) - start + 1);
+    }
+    
+    // Trim trailing whitespace
+    int len = strlen(str);
+    while(len > 0 && (str[len-1] == ' ' || str[len-1] == '\t' || str[len-1] == '\n' || str[len-1] == '\r')) {
+        len--;
+    }
+    str[len] = '\0';
+}
+
 void split_into_sentences(const char *content, char sentences[][MAX_SENTENCE_LENGTH], int *count) {
     *count = 0;
     int sent_idx = 0;
     int char_idx = 0;
 
+    if(!content) {
+        *count = 0;
+        return;
+    }
+
     for(int i = 0; content[i] != '\0'; i++) {
-        sentences[sent_idx][char_idx++] = content[i];
+        // Bounds checking for sentence index and character index
+        if(sent_idx >= 0 && sent_idx < MAX_FILES && char_idx >= 0 && char_idx < MAX_SENTENCE_LENGTH - 1) {
+            sentences[sent_idx][char_idx++] = content[i];
+        } else {
+            // Skip if bounds exceeded
+            if(sent_idx >= MAX_FILES) break;
+            if(char_idx >= MAX_SENTENCE_LENGTH - 1) {
+                // Current sentence is too long, skip remaining chars until delimiter
+                continue;
+            }
+        }
 
         if(content[i] == '.' || content[i] == '!' || content[i] == '?') {
-            sentences[sent_idx][char_idx] = '\0';
-            sent_idx++;
-            char_idx = 0;
+            if(sent_idx >= 0 && sent_idx < MAX_FILES && char_idx >= 0 && char_idx < MAX_SENTENCE_LENGTH) {
+                sentences[sent_idx][char_idx] = '\0';
+                // Trim whitespace from the sentence
+                trim_whitespace(sentences[sent_idx]);
+                sent_idx++;
+                char_idx = 0;
+            }
 
             if(sent_idx >= MAX_FILES) break;
         }
     }
 
-    if(char_idx > 0 && sent_idx < MAX_FILES) {
+    if(char_idx > 0 && sent_idx >= 0 && sent_idx < MAX_FILES && char_idx < MAX_SENTENCE_LENGTH) {
         sentences[sent_idx][char_idx] = '\0';
+        // Trim whitespace from the last sentence
+        trim_whitespace(sentences[sent_idx]);
         sent_idx++;
     }
 
@@ -239,11 +314,33 @@ void handle_write(int client_sock, Message *msg) {
     }
 
     // Split into sentences
-    char sentences[MAX_FILES][MAX_SENTENCE_LENGTH];
+    // Use dynamic allocation to avoid stack overflow (MAX_FILES * MAX_SENTENCE_LENGTH is ~2MB)
+    char (*sentences)[MAX_SENTENCE_LENGTH] = malloc(MAX_FILES * sizeof(*sentences));
+    if(!sentences) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Memory allocation failed");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_lock(&ss.global_lock);
+        for(int i = 0; i < ss.lock_count; i++) {
+            if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+               ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                ss.sentence_locks[i].client_sock = -1;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&ss.global_lock);
+        pthread_mutex_unlock(lock);
+        return;
+    }
     int sentence_count;
     split_into_sentences(content, sentences, &sentence_count);
+    
+    // Save original sentence count for concurrent write detection
+    int original_sentence_count = sentence_count;
 
     if(msg->sentence_num > sentence_count) {
+        free(sentences);
         response.operation = OP_ERROR;
         response.error_code = ERR_INDEX_OUT_OF_RANGE;
         strcpy(response.data, "Sentence index out of range");
@@ -265,12 +362,51 @@ void handle_write(int client_sock, Message *msg) {
 
     // If writing to a new sentence at the end
     if(msg->sentence_num == sentence_count) {
-        sentences[sentence_count][0] = '\0';
-        sentence_count++;
+        // Check bounds before accessing array
+        if(sentence_count >= 0 && sentence_count < MAX_FILES) {
+            sentences[sentence_count][0] = '\0';
+            sentence_count++;
+        } else {
+            free(sentences);
+            response.operation = OP_ERROR;
+            response.error_code = ERR_INDEX_OUT_OF_RANGE;
+            strcpy(response.data, "Sentence index out of range");
+            send(client_sock, &response, sizeof(Message), 0);
+            pthread_mutex_lock(&ss.global_lock);
+            for(int i = 0; i < ss.lock_count; i++) {
+                if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+                   ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                    ss.sentence_locks[i].client_sock = -1;
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&ss.global_lock);
+            pthread_mutex_unlock(lock);
+            return;
+        }
     }
 
-    // Clear the sentence we're editing
-    sentences[msg->sentence_num][0] = '\0';
+    // Clear the sentence we're editing - ensure bounds check
+    if(msg->sentence_num >= 0 && msg->sentence_num < MAX_FILES) {
+        sentences[msg->sentence_num][0] = '\0';
+    } else {
+        free(sentences);
+        response.operation = OP_ERROR;
+        response.error_code = ERR_INDEX_OUT_OF_RANGE;
+        strcpy(response.data, "Invalid sentence number");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_lock(&ss.global_lock);
+        for(int i = 0; i < ss.lock_count; i++) {
+            if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+               ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                ss.sentence_locks[i].client_sock = -1;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&ss.global_lock);
+        pthread_mutex_unlock(lock);
+        return;
+    }
 
     // Send ACK and wait for word updates
     response.operation = OP_ACK;
@@ -314,15 +450,38 @@ void handle_write(int client_sock, Message *msg) {
             break;
         }
 
-        // Parse word update: "word_index content"
+        // Parse word update: "word_index content" (content can contain spaces)
         int word_idx;
         char word_content[MAX_WORD_LENGTH];
-        if(sscanf(update.data, "%d %s", &word_idx, word_content) != 2) {
+        
+        // Find the first space to separate index from content
+        char *space_pos = strchr(update.data, ' ');
+        if(!space_pos) {
             response.operation = OP_ERROR;
             response.error_code = ERR_INVALID_OPERATION;
             strcpy(response.data, "Invalid format. Use: <index> <word>");
             send(client_sock, &response, sizeof(Message), 0);
             continue;
+        }
+        
+        // Extract index
+        if(sscanf(update.data, "%d", &word_idx) != 1) {
+            response.operation = OP_ERROR;
+            response.error_code = ERR_INVALID_OPERATION;
+            strcpy(response.data, "Invalid format. Use: <index> <word>");
+            send(client_sock, &response, sizeof(Message), 0);
+            continue;
+        }
+        
+        // Extract content (everything after the first space)
+        space_pos++; // Skip the space
+        strncpy(word_content, space_pos, MAX_WORD_LENGTH - 1);
+        word_content[MAX_WORD_LENGTH - 1] = '\0';
+        
+        // Trim trailing newline if present
+        int len = strlen(word_content);
+        if(len > 0 && word_content[len-1] == '\n') {
+            word_content[len-1] = '\0';
         }
 
         // Check for sequential indexing
@@ -368,56 +527,258 @@ void handle_write(int client_sock, Message *msg) {
     }
 
     // Rebuild the sentence from words
-    sentences[msg->sentence_num][0] = '\0';
+    char new_sentence_content[MAX_SENTENCE_LENGTH] = "";
     for(int i = 0; i < word_count; i++) {
-        if(i > 0) strcat(sentences[msg->sentence_num], " ");
-        strcat(sentences[msg->sentence_num], words[i]);
+        if(i > 0) strcat(new_sentence_content, " ");
+        strcat(new_sentence_content, words[i]);
     }
 
-    log_message("SS", "Built sentence: '%s'", sentences[msg->sentence_num]);
+    log_message("SS", "Built sentence: '%s'", new_sentence_content);
 
-    // Check for sentence delimiters in the content
-    char temp_sentences[MAX_FILES][MAX_SENTENCE_LENGTH];
+    // Re-read file content after ETIRW to detect concurrent changes
+    // This ensures we have the latest state before writing
+    char current_content[MAX_BUFFER_SIZE] = "";
+    fp = fopen(filepath, "r");
+    if(fp) {
+        size_t bytes_read = fread(current_content, 1, MAX_BUFFER_SIZE - 1, fp);
+        current_content[bytes_read] = '\0';
+        fclose(fp);
+    }
+
+    // Re-split into sentences with current content
+    // Use dynamic allocation to avoid stack overflow
+    char (*current_sentences)[MAX_SENTENCE_LENGTH] = malloc(MAX_FILES * sizeof(*current_sentences));
+    if(!current_sentences) {
+        free(sentences);
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Memory allocation failed");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_lock(&ss.global_lock);
+        for(int i = 0; i < ss.lock_count; i++) {
+            if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+               ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                ss.sentence_locks[i].client_sock = -1;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&ss.global_lock);
+        pthread_mutex_unlock(lock);
+        return;
+    }
+    int current_sentence_count;
+    split_into_sentences(current_content, current_sentences, &current_sentence_count);
+
+    // Verify sentence count hasn't changed dramatically (concurrent write detection)
+    // Compare against ORIGINAL sentence count, not the modified one
+    if(current_sentence_count != original_sentence_count) {
+        log_message("SS", "Warning: Sentence count changed from %d to %d (concurrent write detected)",
+                    original_sentence_count, current_sentence_count);
+        
+        // Verify the sentence we're editing still exists
+        if(msg->sentence_num >= current_sentence_count) {
+            free(sentences);
+            free(current_sentences);
+            response.operation = OP_ERROR;
+            response.error_code = ERR_INDEX_OUT_OF_RANGE;
+            strcpy(response.data, "Sentence index out of range (file modified concurrently)");
+            send(client_sock, &response, sizeof(Message), 0);
+
+            // Release lock
+            pthread_mutex_lock(&ss.global_lock);
+            for(int i = 0; i < ss.lock_count; i++) {
+                if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+                   ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                    ss.sentence_locks[i].client_sock = -1;
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&ss.global_lock);
+            pthread_mutex_unlock(lock);
+            return;
+        }
+        
+        // Update sentence count to current
+        sentence_count = current_sentence_count;
+    }
+
+    // Copy current sentences to working array
+    // Ensure bounds checking
+    int copy_limit = (sentence_count < MAX_FILES) ? sentence_count : MAX_FILES;
+    for(int i = 0; i < copy_limit; i++) {
+        if(i >= 0 && i < MAX_FILES) {
+            strncpy(sentences[i], current_sentences[i], MAX_SENTENCE_LENGTH - 1);
+            sentences[i][MAX_SENTENCE_LENGTH - 1] = '\0';
+        }
+    }
+
+    // Replace the sentence we're editing
+    // Ensure msg->sentence_num is valid
+    if(msg->sentence_num >= 0 && msg->sentence_num < sentence_count && msg->sentence_num < MAX_FILES) {
+        strncpy(sentences[msg->sentence_num], new_sentence_content, MAX_SENTENCE_LENGTH - 1);
+        sentences[msg->sentence_num][MAX_SENTENCE_LENGTH - 1] = '\0';
+    } else if(msg->sentence_num >= 0 && msg->sentence_num == sentence_count && sentence_count < MAX_FILES) {
+        // Adding new sentence at end
+        strncpy(sentences[sentence_count], new_sentence_content, MAX_SENTENCE_LENGTH - 1);
+        sentences[sentence_count][MAX_SENTENCE_LENGTH - 1] = '\0';
+        sentence_count++;
+    } else {
+            free(sentences);
+            free(current_sentences);
+            // temp_sentences not allocated yet at this point
+            response.operation = OP_ERROR;
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Maximum sentence limit reached");
+            send(client_sock, &response, sizeof(Message), 0);
+            pthread_mutex_lock(&ss.global_lock);
+            for(int i = 0; i < ss.lock_count; i++) {
+                if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+                   ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                    ss.sentence_locks[i].client_sock = -1;
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&ss.global_lock);
+            pthread_mutex_unlock(lock);
+            return;
+    }
+
+    // Check for sentence delimiters in the new content
+    // Use dynamic allocation to avoid stack overflow
+    char (*temp_sentences)[MAX_SENTENCE_LENGTH] = malloc(MAX_FILES * sizeof(*temp_sentences));
+    if(!temp_sentences) {
+        free(sentences);
+        free(current_sentences);
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Memory allocation failed");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_lock(&ss.global_lock);
+        for(int i = 0; i < ss.lock_count; i++) {
+            if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+               ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                ss.sentence_locks[i].client_sock = -1;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&ss.global_lock);
+        pthread_mutex_unlock(lock);
+        return;
+    }
     int temp_count;
-    split_into_sentences(sentences[msg->sentence_num], temp_sentences, &temp_count);
+    split_into_sentences(new_sentence_content, temp_sentences, &temp_count);
 
+    int sentences_to_add = 0;
     if(temp_count > 1) {
         log_message("SS", "Delimiter detected: splitting into %d sentences", temp_count);
+        sentences_to_add = temp_count - 1;
 
-        // New sentences created - need to reorganize
-        // Make room for new sentences by shifting existing ones
-        int sentences_to_add = temp_count - 1;
+        // Check bounds before shifting
+        if(sentence_count + sentences_to_add > MAX_FILES) {
+            free(sentences);
+            free(current_sentences);
+            free(temp_sentences);
+            response.operation = OP_ERROR;
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Maximum sentence limit would be exceeded");
+            send(client_sock, &response, sizeof(Message), 0);
+            pthread_mutex_lock(&ss.global_lock);
+            for(int i = 0; i < ss.lock_count; i++) {
+                if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+                   ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                    ss.sentence_locks[i].client_sock = -1;
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&ss.global_lock);
+            pthread_mutex_unlock(lock);
+            return;
+        }
 
-        // Shift sentences after the current one forward
-        for(int i = sentence_count - 1; i > msg->sentence_num; i--) {
-            if(i + sentences_to_add < MAX_FILES) {
-                strcpy(sentences[i + sentences_to_add], sentences[i]);
+        // Shift sentences after the current one forward (with bounds checking)
+        // Only shift if there are sentences after the current one
+        if(sentence_count > msg->sentence_num + 1) {
+            for(int i = sentence_count - 1; i > msg->sentence_num; i--) {
+                int new_pos = i + sentences_to_add;
+                if(new_pos >= 0 && new_pos < MAX_FILES && i >= 0 && i < MAX_FILES) {
+                    strncpy(sentences[new_pos], sentences[i], MAX_SENTENCE_LENGTH - 1);
+                    sentences[new_pos][MAX_SENTENCE_LENGTH - 1] = '\0';
+                }
             }
         }
 
-        // Insert new sentences
-        for(int i = 0; i < temp_count && msg->sentence_num + i < MAX_FILES; i++) {
-            strcpy(sentences[msg->sentence_num + i], temp_sentences[i]);
+        // Insert new sentences from the split
+        for(int i = 0; i < temp_count && (msg->sentence_num + i) < MAX_FILES; i++) {
+            strncpy(sentences[msg->sentence_num + i], temp_sentences[i], MAX_SENTENCE_LENGTH - 1);
+            sentences[msg->sentence_num + i][MAX_SENTENCE_LENGTH - 1] = '\0';
             log_message("SS", "  Sentence %d: '%s'", msg->sentence_num + i, temp_sentences[i]);
         }
 
         sentence_count += sentences_to_add;
         log_message("SS", "Total sentences after split: %d", sentence_count);
+
+        // Update locks for sentences that shifted
+        if(sentences_to_add > 0) {
+            update_locks_after_split(msg->filename, msg->sentence_num, temp_count);
+        }
     }
 
-    // Write back to file and calculate size
+    // Atomic write: Write to temporary file first, then rename
+    char temp_filepath[MAX_PATH_LENGTH + 10];
+    sprintf(temp_filepath, "%s.tmp", filepath);
+    
     long file_size = 0;
-    fp = fopen(filepath, "w");
-    if(fp) {
-        for(int i = 0; i < sentence_count; i++) {
-            fprintf(fp, "%s", sentences[i]);
-            file_size += strlen(sentences[i]);
-            if(i < sentence_count - 1) {
-                fprintf(fp, " ");
-                file_size += 1;
+    fp = fopen(temp_filepath, "w");
+    if(!fp) {
+        free(sentences);
+        free(current_sentences);
+        free(temp_sentences);
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to create temporary file");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_lock(&ss.global_lock);
+        for(int i = 0; i < ss.lock_count; i++) {
+            if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+               ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                ss.sentence_locks[i].client_sock = -1;
+                break;
             }
         }
-        fclose(fp);
+        pthread_mutex_unlock(&ss.global_lock);
+        pthread_mutex_unlock(lock);
+        return;
+    }
+
+    // Write sentences without adding spaces between them (preserve original format)
+    for(int i = 0; i < sentence_count; i++) {
+        fprintf(fp, "%s", sentences[i]);
+        file_size += strlen(sentences[i]);
+    }
+    fclose(fp);
+
+    // Atomically replace the original file with the temporary file
+    if(rename(temp_filepath, filepath) != 0) {
+        free(sentences);
+        free(current_sentences);
+        free(temp_sentences);
+        log_message("SS", "Failed to rename temp file to final file: %s", strerror(errno));
+        remove(temp_filepath); // Clean up temp file
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to finalize write");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_lock(&ss.global_lock);
+        for(int i = 0; i < ss.lock_count; i++) {
+            if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+               ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                ss.sentence_locks[i].client_sock = -1;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&ss.global_lock);
+        pthread_mutex_unlock(lock);
+        return;
     }
 
     response.operation = OP_ACK;
@@ -443,6 +804,11 @@ void handle_write(int client_sock, Message *msg) {
     }
     pthread_mutex_unlock(&ss.global_lock);
     pthread_mutex_unlock(lock);
+
+    // Free allocated memory
+    free(sentences);
+    free(current_sentences);
+    free(temp_sentences);
 
     log_message("SS", "File written: %s (sentence %d, %d words, %ld bytes, %d total sentences)",
                 msg->filename, msg->sentence_num, word_count, file_size, sentence_count);
