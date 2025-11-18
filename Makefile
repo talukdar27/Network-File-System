@@ -27,7 +27,11 @@ common.o: common.c common.h
 	$(CC) $(CFLAGS) -c common.c
 
 clean:
-	rm -f *.o name_server storage_server client nm_metadata.dat nm_clients.dat *.log
-	rm -f nm_metadata.dat
+	rm -f *.o name_server storage_server client
+	rm -f nm_metadata.dat nm_clients.dat
+
+	
+	rm -rf logs/
 	rm -rf storage/
+
 .PHONY: all clean
