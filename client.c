@@ -45,12 +45,41 @@ int validate_filename(const char *filename) {
         return 0;
     }
 
-    // Check for invalid characters
-    const char *invalid_chars = "/\\:*?\"<>|";
+    // Check for invalid characters (allow '/' for folder paths)
+    const char *invalid_chars = "\\:*?\"<>|";
     for(int i = 0; filename[i] != '\0'; i++) {
         if(strchr(invalid_chars, filename[i])) {
             printf("Error: Filename contains invalid character: '%c'\n", filename[i]);
             return 0;
+        }
+    }
+
+    // Validate folder path format if '/' is present
+    if(strchr(filename, '/')) {
+        // Cannot start or end with '/'
+        if(filename[0] == '/' || filename[strlen(filename) - 1] == '/') {
+            printf("Error: Filename cannot start or end with '/'\n");
+            return 0;
+        }
+        // Cannot have consecutive slashes
+        for(int i = 0; filename[i + 1] != '\0'; i++) {
+            if(filename[i] == '/' && filename[i + 1] == '/') {
+                printf("Error: Filename cannot contain consecutive slashes '//'\n");
+                return 0;
+            }
+        }
+        // Extract actual filename (after last '/')
+        const char *actual_filename = strrchr(filename, '/') + 1;
+        if(strlen(actual_filename) == 0) {
+            printf("Error: Filename part cannot be empty\n");
+            return 0;
+        }
+        // Validate actual filename part doesn't contain invalid chars
+        for(int i = 0; actual_filename[i] != '\0'; i++) {
+            if(strchr(invalid_chars, actual_filename[i])) {
+                printf("Error: Filename part contains invalid character: '%c'\n", actual_filename[i]);
+                return 0;
+            }
         }
     }
 
@@ -261,6 +290,7 @@ void cmd_read(char *filename) {
     }
 
     Message msg;
+    memset(&msg, 0, sizeof(Message)); // Clear message structure
     msg.operation = OP_READ;
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
@@ -282,10 +312,13 @@ void cmd_read(char *filename) {
         return;
     }
 
-    // Parse SS info
+    // Parse SS info (may include folder path)
     char ss_ip[INET_ADDRSTRLEN];
     int ss_port;
-    sscanf(response.data, "%s %d", ss_ip, &ss_port);
+    char folder_path[MAX_PATH_LENGTH] = "";
+    if(sscanf(response.data, "%s %d %s", ss_ip, &ss_port, folder_path) < 2) {
+        sscanf(response.data, "%s %d", ss_ip, &ss_port); // Backward compatible
+    }
     close(sock);
 
     printf("Connecting to Storage Server...\n");
@@ -302,8 +335,29 @@ void cmd_read(char *filename) {
         return;
     }
 
+    // Extract actual filename (remove folder path if present)
+    char actual_filename[MAX_FILENAME];
+    char *slash_pos = strrchr(filename, '/');
+    if(slash_pos) {
+        strcpy(actual_filename, slash_pos + 1);
+    } else {
+        strcpy(actual_filename, filename);
+    }
+    
+    // Clear and include folder path in message to SS if present
+    memset(msg.data, 0, MAX_BUFFER_SIZE);
+    strcpy(msg.filename, actual_filename); // Send actual filename to SS
+    if(folder_path[0] != '\0') {
+        strcpy(msg.data, folder_path);
+    }
     send(ss_sock, &msg, sizeof(Message), 0);
-    recv(ss_sock, &response, sizeof(Message), 0);
+    int ss_bytes = recv(ss_sock, &response, sizeof(Message), 0);
+    
+    if(ss_bytes <= 0) {
+        printf("❌ Error: Connection lost or timeout\n");
+        close(ss_sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -358,10 +412,13 @@ void cmd_write(char *filename, int sentence_num) {
         return;
     }
 
-    // Parse SS info
+    // Parse SS info (may include folder path)
     char ss_ip[INET_ADDRSTRLEN];
     int ss_port;
-    sscanf(response.data, "%s %d", ss_ip, &ss_port);
+    char folder_path[MAX_PATH_LENGTH] = "";
+    if(sscanf(response.data, "%s %d %s", ss_ip, &ss_port, folder_path) < 2) {
+        sscanf(response.data, "%s %d", ss_ip, &ss_port); // Backward compatible
+    }
 
     printf("Connecting to Storage Server...\n");
 
@@ -378,6 +435,21 @@ void cmd_write(char *filename, int sentence_num) {
         return;
     }
 
+    // Extract actual filename (remove folder path if present)
+    char actual_filename[MAX_FILENAME];
+    char *slash_pos = strrchr(filename, '/');
+    if(slash_pos) {
+        strcpy(actual_filename, slash_pos + 1);
+    } else {
+        strcpy(actual_filename, filename);
+    }
+    
+    // Clear and include folder path in message to SS if present
+    memset(msg.data, 0, MAX_BUFFER_SIZE);
+    strcpy(msg.filename, actual_filename); // Send actual filename to SS
+    if(folder_path[0] != '\0') {
+        strcpy(msg.data, folder_path);
+    }
     send(ss_sock, &msg, sizeof(Message), 0);
     bytes = recv(ss_sock, &response, sizeof(Message), 0);
 
@@ -552,10 +624,13 @@ void cmd_stream(char *filename) {
         return;
     }
 
-    // Parse SS info
+    // Parse SS info (may include folder path)
     char ss_ip[INET_ADDRSTRLEN];
     int ss_port;
-    sscanf(response.data, "%s %d", ss_ip, &ss_port);
+    char folder_path[MAX_PATH_LENGTH] = "";
+    if(sscanf(response.data, "%s %d %s", ss_ip, &ss_port, folder_path) < 2) {
+        sscanf(response.data, "%s %d", ss_ip, &ss_port); // Backward compatible
+    }
     close(sock);
 
     // Connect to SS
@@ -570,6 +645,10 @@ void cmd_stream(char *filename) {
         return;
     }
 
+    // Include folder path in message to SS if present
+    if(folder_path[0] != '\0') {
+        strcpy(msg.data, folder_path);
+    }
     send(ss_sock, &msg, sizeof(Message), 0);
 
     // Receive and display words one by one
@@ -786,10 +865,13 @@ void cmd_undo(char *filename) {
         return;
     }
 
-    // Parse SS info
+    // Parse SS info (may include folder path)
     char ss_ip[INET_ADDRSTRLEN];
     int ss_port;
-    sscanf(response.data, "%s %d", ss_ip, &ss_port);
+    char folder_path[MAX_PATH_LENGTH] = "";
+    if(sscanf(response.data, "%s %d %s", ss_ip, &ss_port, folder_path) < 2) {
+        sscanf(response.data, "%s %d", ss_ip, &ss_port); // Backward compatible
+    }
     close(sock);
 
     // Connect to SS
@@ -800,12 +882,333 @@ void cmd_undo(char *filename) {
     inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
 
     if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+        // Clear and include folder path in message to SS if present
+        memset(msg.data, 0, MAX_BUFFER_SIZE);
+        if(folder_path[0] != '\0') {
+            strcpy(msg.data, folder_path);
+        }
         send(ss_sock, &msg, sizeof(Message), 0);
         recv(ss_sock, &response, sizeof(Message), 0);
         printf("%s\n", response.data);
     }
 
     close(ss_sock);
+}
+
+void cmd_request_access(char *flag, char *filename) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_REQUEST_ACCESS;
+    strcpy(msg.username, client.username);
+    strcpy(msg.filename, filename);
+    strcpy(msg.data, flag); // Store flag (-R or -W)
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s\n", response.data);
+    } else {
+        printf("Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_list_requests() {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_LIST_REQUESTS;
+    strcpy(msg.username, client.username);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s", response.data);
+    } else {
+        printf("Error: %s\n", get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_approve_request(char *filename, char *requester) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_APPROVE_REQUEST;
+    strcpy(msg.username, client.username);
+    sprintf(msg.data, "%s %s", filename, requester);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s\n", response.data);
+    } else {
+        printf("Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_reject_request(char *filename, char *requester) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_REJECT_REQUEST;
+    strcpy(msg.username, client.username);
+    sprintf(msg.data, "%s %s", filename, requester);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s\n", response.data);
+    } else {
+        printf("Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_checkpoint(char *filename, char *tag) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_CHECKPOINT;
+    strcpy(msg.username, client.username);
+    strcpy(msg.filename, filename);
+    strcpy(msg.data, tag);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s\n", response.data);
+    } else {
+        printf("Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_view_checkpoint(char *filename, char *tag) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_VIEWCHECKPOINT;
+    strcpy(msg.username, client.username);
+    strcpy(msg.filename, filename);
+    strcpy(msg.data, tag);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s\n", response.data);
+    } else {
+        printf("Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_revert(char *filename, char *tag) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_REVERT;
+    strcpy(msg.username, client.username);
+    strcpy(msg.filename, filename);
+    strcpy(msg.data, tag);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s\n", response.data);
+    } else {
+        printf("Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_list_checkpoints(char *filename) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_LISTCHECKPOINTS;
+    strcpy(msg.username, client.username);
+    strcpy(msg.filename, filename);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s", response.data);
+    } else {
+        printf("Error: %s\n", get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_create_folder(char *foldername) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_CREATEFOLDER;
+    strcpy(msg.username, client.username);
+    strcpy(msg.data, foldername);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s\n", response.data);
+    } else {
+        printf("Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_move(char *filename, char *foldername) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_MOVE;
+    strcpy(msg.username, client.username);
+    strcpy(msg.filename, filename);
+    strcpy(msg.data, foldername);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s\n", response.data);
+    } else {
+        printf("Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_view_folder(char *foldername) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_VIEWFOLDER;
+    strcpy(msg.username, client.username);
+    strcpy(msg.data, foldername);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s", response.data);
+    } else {
+        printf("Error: %s\n", get_error_string(response.error_code));
+    }
+
+    close(sock);
+}
+
+void cmd_get_editors(char *filename) {
+    int sock = connect_to_nm();
+    if(sock < 0) {
+        printf("Failed to connect to Name Server\n");
+        return;
+    }
+
+    Message msg;
+    msg.operation = OP_GET_EDITORS;
+    strcpy(msg.username, client.username);
+    strcpy(msg.filename, filename);
+
+    send(sock, &msg, sizeof(Message), 0);
+
+    Message response;
+    recv(sock, &response, sizeof(Message), 0);
+
+    if(response.error_code == ERR_SUCCESS) {
+        printf("%s", response.data);
+    } else {
+        printf("Error: %s\n", get_error_string(response.error_code));
+    }
+
+    close(sock);
 }
 
 void print_help() {
@@ -821,6 +1224,18 @@ void print_help() {
     printf("  LIST                        - List all users\n");
     printf("  ADDACCESS -R/-W <file> <user> - Add access\n");
     printf("  REMACCESS <file> <user>     - Remove access\n");
+    printf("  REQUESTACCESS -R/-W <file>  - Request access to file\n");
+    printf("  LISTREQUESTS                 - List pending access requests\n");
+    printf("  APPROVEREQUEST <file> <user> - Approve access request\n");
+    printf("  REJECTREQUEST <file> <user> - Reject access request\n");
+    printf("  CHECKPOINT <file> <tag>     - Create checkpoint\n");
+    printf("  VIEWCHECKPOINT <file> <tag>  - View checkpoint content\n");
+    printf("  REVERT <file> <tag>         - Revert to checkpoint\n");
+    printf("  LISTCHECKPOINTS <file>      - List all checkpoints\n");
+    printf("  CREATEFOLDER <foldername>    - Create a folder\n");
+    printf("  MOVE <filename> <folder>    - Move file to folder\n");
+    printf("  VIEWFOLDER <foldername>     - List files in folder\n");
+    printf("  GETEDITORS <filename>       - Show who is editing which sentences\n");
     printf("  EXEC <filename>             - Execute file as commands\n");
     printf("  HELP                        - Show this help\n");
     printf("  EXIT                        - Exit the client\n\n");
@@ -934,6 +1349,80 @@ int main() {
                 printf("Usage: EXEC <filename>\n");
             } else {
                 cmd_exec(arg1);
+            }
+        } else if(strcasecmp(cmd, "REQUESTACCESS") == 0) {
+            if(args < 3) {
+                printf("Usage: REQUESTACCESS -R/-W <filename>\n");
+            } else {
+                cmd_request_access(arg1, arg2);
+            }
+        } else if(strcasecmp(cmd, "LISTREQUESTS") == 0) {
+            cmd_list_requests();
+        } else if(strcasecmp(cmd, "APPROVEREQUEST") == 0) {
+            if(args < 3) {
+                printf("Usage: APPROVEREQUEST <filename> <requester>\n");
+            } else {
+                if(!validate_username(arg2)) {
+                    continue;
+                }
+                cmd_approve_request(arg1, arg2);
+            }
+        } else if(strcasecmp(cmd, "REJECTREQUEST") == 0) {
+            if(args < 3) {
+                printf("Usage: REJECTREQUEST <filename> <requester>\n");
+            } else {
+                if(!validate_username(arg2)) {
+                    continue;
+                }
+                cmd_reject_request(arg1, arg2);
+            }
+        } else if(strcasecmp(cmd, "CHECKPOINT") == 0) {
+            if(args < 3) {
+                printf("Usage: CHECKPOINT <filename> <checkpoint_tag>\n");
+            } else {
+                cmd_checkpoint(arg1, arg2);
+            }
+        } else if(strcasecmp(cmd, "VIEWCHECKPOINT") == 0) {
+            if(args < 3) {
+                printf("Usage: VIEWCHECKPOINT <filename> <checkpoint_tag>\n");
+            } else {
+                cmd_view_checkpoint(arg1, arg2);
+            }
+        } else if(strcasecmp(cmd, "REVERT") == 0) {
+            if(args < 3) {
+                printf("Usage: REVERT <filename> <checkpoint_tag>\n");
+            } else {
+                cmd_revert(arg1, arg2);
+            }
+        } else if(strcasecmp(cmd, "LISTCHECKPOINTS") == 0) {
+            if(args < 2) {
+                printf("Usage: LISTCHECKPOINTS <filename>\n");
+            } else {
+                cmd_list_checkpoints(arg1);
+            }
+        } else if(strcasecmp(cmd, "CREATEFOLDER") == 0) {
+            if(args < 2) {
+                printf("Usage: CREATEFOLDER <foldername>\n");
+            } else {
+                cmd_create_folder(arg1);
+            }
+        } else if(strcasecmp(cmd, "MOVE") == 0) {
+            if(args < 3) {
+                printf("Usage: MOVE <filename> <foldername>\n");
+            } else {
+                cmd_move(arg1, arg2);
+            }
+        } else if(strcasecmp(cmd, "VIEWFOLDER") == 0) {
+            if(args < 2) {
+                printf("Usage: VIEWFOLDER <foldername>\n");
+            } else {
+                cmd_view_folder(arg1);
+            }
+        } else if(strcasecmp(cmd, "GETEDITORS") == 0) {
+            if(args < 2) {
+                printf("Usage: GETEDITORS <filename>\n");
+            } else {
+                cmd_get_editors(arg1);
             }
         } else {
             printf("❌ Unknown command. Type HELP for available commands.\n");

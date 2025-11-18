@@ -4,6 +4,7 @@
 #define NM_PORT 8080
 #define METADATA_FILE "nm_metadata.dat"
 #define CLIENTS_FILE "nm_clients.dat"  // Add this
+#define REQUESTS_FILE "nm_requests.dat"
 #define TRIE_CHILDREN 256
 #define CACHE_SIZE 100
 
@@ -27,6 +28,10 @@ typedef struct {
     int ss_count;
     ClientInfo clients[MAX_CLIENTS];
     int client_count;
+    AccessRequest requests[MAX_REQUESTS];
+    int request_count;
+    FolderMetadata folders[MAX_FILES];
+    int folder_count;
     TrieNode *file_trie;
     CacheEntry search_cache[CACHE_SIZE];
     int cache_count;
@@ -178,6 +183,8 @@ void init_name_server() {
     nm.file_count = 0;
     nm.ss_count = 0;
     nm.client_count = 0;
+    nm.request_count = 0;
+    nm.folder_count = 0;
     nm.cache_count = 0;
     nm.file_trie = create_trie_node();
     pthread_mutex_init(&nm.lock, NULL);
@@ -188,6 +195,19 @@ void init_name_server() {
         fread(&nm.file_count, sizeof(int), 1, fp);
         fread(nm.files, sizeof(FileMetadata), nm.file_count, fp);
         fclose(fp);
+
+        // Initialize new fields for backward compatibility
+        for(int i = 0; i < nm.file_count; i++) {
+            // checkpoint_count is initialized to 0 by struct initialization
+            // folder_path is initialized to empty string (root level) for old files
+            if(nm.files[i].folder_path[0] == '\0') {
+                // Already safe - empty string means root (backward compatible)
+            }
+            // replica_ss_index defaults to -1 (no replica) for backward compatibility
+            if(nm.files[i].replica_ss_index == 0 && nm.ss_count <= 1) {
+                nm.files[i].replica_ss_index = -1; // No replica available
+            }
+        }
 
         // Rebuild trie
         for(int i = 0; i < nm.file_count; i++) {
@@ -210,6 +230,15 @@ void init_name_server() {
 
         log_message("NM", "Loaded %d registered users from client registry", nm.client_count);
     }
+
+    // Load access requests from file if exists
+    fp = fopen(REQUESTS_FILE, "rb");
+    if(fp) {
+        fread(&nm.request_count, sizeof(int), 1, fp);
+        fread(nm.requests, sizeof(AccessRequest), nm.request_count, fp);
+        fclose(fp);
+        log_message("NM", "Loaded %d access requests", nm.request_count);
+    }
 }
 
 void save_metadata() {
@@ -227,6 +256,16 @@ void save_clients() {
     if(fp) {
         fwrite(&nm.client_count, sizeof(int), 1, fp);
         fwrite(nm.clients, sizeof(ClientInfo), nm.client_count, fp);
+        fclose(fp);
+    }
+}
+
+// Save access requests to file
+void save_requests() {
+    FILE *fp = fopen(REQUESTS_FILE, "wb");
+    if(fp) {
+        fwrite(&nm.request_count, sizeof(int), 1, fp);
+        fwrite(nm.requests, sizeof(AccessRequest), nm.request_count, fp);
         fclose(fp);
     }
 }
@@ -267,6 +306,7 @@ void handle_register_ss(int client_sock, Message *msg) {
     sscanf(msg->data, "%s %d %d", ss->ip, &ss->nm_port, &ss->client_port);
     ss->is_active = 1;
     ss->num_paths = 0;
+    ss->last_heartbeat = time(NULL); // Initialize heartbeat
 
     log_message("NM", "Storage Server registered: %s:%d (connected from %s:%d, client_port: %d)",
                 ss->ip, ss->nm_port, client_ip, client_port, ss->client_port);
@@ -442,9 +482,28 @@ void handle_create(int client_sock, Message *msg) {
 
     int ss_idx = nm.file_count % nm.ss_count;
 
+    // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
+    char actual_filename[MAX_FILENAME];
+    char folder_path[MAX_PATH_LENGTH] = "";
+    char *slash_pos = strrchr(msg->filename, '/'); // Use LAST slash for nested paths
+    
+    if(slash_pos) {
+        // Extract folder path (everything before last slash)
+        int folder_len = slash_pos - msg->filename;
+        strncpy(folder_path, msg->filename, folder_len);
+        folder_path[folder_len] = '\0';
+        // Extract filename (everything after last slash)
+        strcpy(actual_filename, slash_pos + 1);
+    } else {
+        // No folder - backward compatible with existing CREATE command
+        folder_path[0] = '\0';
+        strcpy(actual_filename, msg->filename);
+    }
+
     // Create file metadata
     FileMetadata *file = &nm.files[nm.file_count];
-    strcpy(file->filename, msg->filename);
+    strcpy(file->filename, actual_filename);
+    strcpy(file->folder_path, folder_path);
     strcpy(file->owner, msg->username);
     file->created = time(NULL);
     file->last_modified = file->created;
@@ -453,14 +512,38 @@ void handle_create(int client_sock, Message *msg) {
     file->size = 0;
     file->access_count = 0;
     file->ss_index = ss_idx;
+    // Assign replica SS (round-robin, next SS after primary)
+    if(nm.ss_count > 1) {
+        file->replica_ss_index = (ss_idx + 1) % nm.ss_count;
+    } else {
+        file->replica_ss_index = -1; // No replica available
+    }
 
-    trie_insert(nm.file_trie, msg->filename, nm.file_count);
-    ss_add_file(ss_idx, msg->filename);
+    trie_insert(nm.file_trie, actual_filename, nm.file_count);
+    ss_add_file(ss_idx, actual_filename);
     nm.file_count++;
+    
+    // If folder path exists, ensure folder is registered
+    if(folder_path[0] != '\0') {
+        // Check if folder already exists
+        int folder_exists = 0;
+        for(int i = 0; i < nm.folder_count; i++) {
+            if(strcmp(nm.folders[i].folder_path, folder_path) == 0) {
+                folder_exists = 1;
+                break;
+            }
+        }
+        if(!folder_exists && nm.folder_count < MAX_FILES) {
+            FolderMetadata *folder = &nm.folders[nm.folder_count++];
+            strcpy(folder->folder_path, folder_path);
+            strcpy(folder->owner, msg->username);
+            folder->created = time(NULL);
+        }
+    }
 
     save_metadata();
 
-    // Forward to storage server
+    // Forward to storage server - send actual filename
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
@@ -468,7 +551,14 @@ void handle_create(int client_sock, Message *msg) {
     inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
 
     if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
-        send(ss_sock, msg, sizeof(Message), 0);
+        // Create message with actual filename and folder path info
+        Message ss_msg = *msg;
+        strcpy(ss_msg.filename, actual_filename);
+        memset(ss_msg.data, 0, MAX_BUFFER_SIZE); // Clear data first
+        if(folder_path[0] != '\0') {
+            strcpy(ss_msg.data, folder_path); // Pass folder path to SS
+        }
+        send(ss_sock, &ss_msg, sizeof(Message), 0);
         recv(ss_sock, &response, sizeof(Message), 0);
         close(ss_sock);
     }
@@ -597,6 +687,11 @@ void handle_view(int client_sock, Message *msg) {
     }
 
     for(int i = 0; i < nm.file_count; i++) {
+        // Only show root-level files (files with empty folder_path)
+        if(nm.files[i].folder_path[0] != '\0') {
+            continue; // Skip files in folders
+        }
+        
         int has_access = check_permission(nm.files[i].filename, msg->username, ACCESS_READ);
 
         if(show_all || has_access) {
@@ -854,6 +949,1040 @@ void handle_list_users(int client_sock, Message *msg) {
     send(client_sock, &response, sizeof(Message), 0);
 
     pthread_mutex_unlock(&nm.lock);
+}
+
+void handle_request_access(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    int idx = trie_search(nm.file_trie, msg->filename);
+
+    if(idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FileMetadata *file = &nm.files[idx];
+
+    // Check if user already has access
+    if(strcmp(file->owner, msg->username) == 0) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_INVALID_OPERATION;
+        strcpy(response.data, "You are already the owner of this file");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Parse requested permission from msg->data first
+    int requested_perm = ACCESS_READ;
+    if(strstr(msg->data, "-W") != NULL || strstr(msg->data, "WRITE") != NULL) {
+        requested_perm = ACCESS_WRITE;
+    }
+
+    // Check if user already has access - allow if requesting higher permission
+    int existing_perm = ACCESS_NONE;
+    for(int i = 0; i < file->access_count; i++) {
+        if(strcmp(file->access_list[i].username, msg->username) == 0) {
+            existing_perm = file->access_list[i].permission;
+            // If user already has the requested permission or higher, reject
+            if(existing_perm >= requested_perm) {
+                response.operation = OP_ERROR;
+                response.error_code = ERR_INVALID_OPERATION;
+                if(existing_perm == ACCESS_WRITE) {
+                    strcpy(response.data, "You already have write access to this file");
+                } else {
+                    strcpy(response.data, "You already have read access to this file");
+                }
+                send(client_sock, &response, sizeof(Message), 0);
+                pthread_mutex_unlock(&nm.lock);
+                return;
+            }
+            // If user has lower permission and requesting higher, allow (upgrade request)
+            break;
+        }
+    }
+
+    // Check if request already exists for the same permission level
+    for(int i = 0; i < nm.request_count; i++) {
+        if(strcmp(nm.requests[i].filename, msg->filename) == 0 &&
+           strcmp(nm.requests[i].requester, msg->username) == 0 &&
+           nm.requests[i].requested_permission == requested_perm &&
+           nm.requests[i].status == 0) { // pending
+            response.operation = OP_ERROR;
+            response.error_code = ERR_INVALID_OPERATION;
+            strcpy(response.data, "You already have a pending request for this permission level");
+            send(client_sock, &response, sizeof(Message), 0);
+            pthread_mutex_unlock(&nm.lock);
+            return;
+        }
+    }
+
+    // Create new request
+    if(nm.request_count >= MAX_REQUESTS) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Maximum requests limit reached");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    AccessRequest *req = &nm.requests[nm.request_count++];
+    strcpy(req->filename, msg->filename);
+    strcpy(req->requester, msg->username);
+    req->requested_permission = requested_perm;
+    req->requested_at = time(NULL);
+    req->status = 0; // pending
+
+    save_requests();
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    sprintf(response.data, "Access request submitted successfully! Owner: %s", file->owner);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    log_message("NM", "Access request: %s requests %s access to %s (owner: %s)",
+                msg->username, requested_perm == ACCESS_WRITE ? "write" : "read",
+                msg->filename, file->owner);
+
+    pthread_mutex_unlock(&nm.lock);
+}
+
+void handle_list_requests(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    char result[MAX_BUFFER_SIZE] = "";
+    int found = 0;
+
+    for(int i = 0; i < nm.request_count; i++) {
+        if(nm.requests[i].status != 0) continue; // Skip non-pending requests
+
+        // Find file to check ownership
+        int idx = trie_search(nm.file_trie, nm.requests[i].filename);
+        if(idx == -1) continue;
+
+        FileMetadata *file = &nm.files[idx];
+        if(strcmp(file->owner, msg->username) == 0) {
+            // This is a request for a file owned by the user
+            char time_str[64];
+            struct tm *tm_info = localtime(&nm.requests[i].requested_at);
+            strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M", tm_info);
+
+            char line[256];
+            sprintf(line, "--> File: %s | Requester: %s | Permission: %s | Requested: %s\n",
+                    nm.requests[i].filename,
+                    nm.requests[i].requester,
+                    nm.requests[i].requested_permission == ACCESS_WRITE ? "WRITE" : "READ",
+                    time_str);
+            strcat(result, line);
+            found = 1;
+        }
+    }
+
+    if(!found) {
+        strcpy(result, "--> No pending access requests for your files\n");
+    }
+
+    Message response;
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    strcpy(response.data, result);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    pthread_mutex_unlock(&nm.lock);
+}
+
+void handle_approve_request(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    
+    // Parse filename and requester from msg->data
+    char filename[MAX_FILENAME];
+    char requester[MAX_USERNAME];
+    if(sscanf(msg->data, "%s %s", filename, requester) != 2) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_INVALID_COMMAND;
+        strcpy(response.data, "Invalid format. Use: <filename> <requester>");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Find the request
+    int req_idx = -1;
+    for(int i = 0; i < nm.request_count; i++) {
+        if(strcmp(nm.requests[i].filename, filename) == 0 &&
+           strcmp(nm.requests[i].requester, requester) == 0 &&
+           nm.requests[i].status == 0) { // pending
+            req_idx = i;
+            break;
+        }
+    }
+
+    if(req_idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "Request not found or already processed");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Verify ownership
+    int file_idx = trie_search(nm.file_trie, filename);
+    if(file_idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FileMetadata *file = &nm.files[file_idx];
+    if(strcmp(file->owner, msg->username) != 0) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Only the file owner can approve requests");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Grant access using existing logic
+    AccessRequest *req = &nm.requests[req_idx];
+    int found = -1;
+    for(int i = 0; i < file->access_count; i++) {
+        if(strcmp(file->access_list[i].username, requester) == 0) {
+            found = i;
+            break;
+        }
+    }
+
+    if(found != -1) {
+        file->access_list[found].permission = req->requested_permission;
+    } else {
+        if(file->access_count >= MAX_ACCESS_LIST) {
+            response.operation = OP_ERROR;
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Maximum access list size reached");
+            send(client_sock, &response, sizeof(Message), 0);
+            pthread_mutex_unlock(&nm.lock);
+            return;
+        }
+        strcpy(file->access_list[file->access_count].username, requester);
+        file->access_list[file->access_count].permission = req->requested_permission;
+        file->access_count++;
+    }
+
+    // Mark request as approved
+    req->status = 1; // approved
+
+    save_metadata();
+    save_requests();
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    sprintf(response.data, "Access request approved! %s now has %s access to %s",
+            requester, req->requested_permission == ACCESS_WRITE ? "write" : "read", filename);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    log_message("NM", "Access request approved: %s granted %s access to %s by %s",
+                requester, req->requested_permission == ACCESS_WRITE ? "write" : "read",
+                filename, msg->username);
+
+    pthread_mutex_unlock(&nm.lock);
+}
+
+void handle_reject_request(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    
+    // Parse filename and requester from msg->data
+    char filename[MAX_FILENAME];
+    char requester[MAX_USERNAME];
+    if(sscanf(msg->data, "%s %s", filename, requester) != 2) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_INVALID_COMMAND;
+        strcpy(response.data, "Invalid format. Use: <filename> <requester>");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Find the request
+    int req_idx = -1;
+    for(int i = 0; i < nm.request_count; i++) {
+        if(strcmp(nm.requests[i].filename, filename) == 0 &&
+           strcmp(nm.requests[i].requester, requester) == 0 &&
+           nm.requests[i].status == 0) { // pending
+            req_idx = i;
+            break;
+        }
+    }
+
+    if(req_idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "Request not found or already processed");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Verify ownership
+    int file_idx = trie_search(nm.file_trie, filename);
+    if(file_idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FileMetadata *file = &nm.files[file_idx];
+    if(strcmp(file->owner, msg->username) != 0) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Only the file owner can reject requests");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Mark request as rejected
+    nm.requests[req_idx].status = 2; // rejected
+
+    save_requests();
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    sprintf(response.data, "Access request rejected for %s", requester);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    log_message("NM", "Access request rejected: %s denied access to %s by %s",
+                requester, filename, msg->username);
+
+    pthread_mutex_unlock(&nm.lock);
+}
+
+void handle_checkpoint(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    int idx = trie_search(nm.file_trie, msg->filename);
+
+    if(idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FileMetadata *file = &nm.files[idx];
+
+    // Check permission (read access required)
+    if(!check_permission(msg->filename, msg->username, ACCESS_READ)) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Permission denied");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Parse checkpoint tag from msg->data
+    char checkpoint_tag[MAX_FILENAME];
+    strncpy(checkpoint_tag, msg->data, MAX_FILENAME - 1);
+    checkpoint_tag[MAX_FILENAME - 1] = '\0';
+
+    // Check if checkpoint tag already exists
+    for(int i = 0; i < file->checkpoint_count; i++) {
+        if(strcmp(file->checkpoints[i].tag, checkpoint_tag) == 0) {
+            response.operation = OP_ERROR;
+            response.error_code = ERR_FILE_EXISTS;
+            strcpy(response.data, "Checkpoint tag already exists");
+            send(client_sock, &response, sizeof(Message), 0);
+            pthread_mutex_unlock(&nm.lock);
+            return;
+        }
+    }
+
+    // Check limit
+    if(file->checkpoint_count >= MAX_CHECKPOINTS) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Maximum checkpoints limit reached");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Forward to storage server
+    int ss_idx = file->ss_index;
+    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in ss_addr;
+    ss_addr.sin_family = AF_INET;
+    ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
+    inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+
+    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+        Message ss_msg;
+        ss_msg.operation = OP_CHECKPOINT;
+        strcpy(ss_msg.filename, msg->filename);
+        strcpy(ss_msg.username, msg->username);
+        strcpy(ss_msg.data, checkpoint_tag);
+
+        send(ss_sock, &ss_msg, sizeof(Message), 0);
+        Message ss_response;
+        recv(ss_sock, &ss_response, sizeof(Message), 0);
+        close(ss_sock);
+
+        if(ss_response.error_code == ERR_SUCCESS) {
+            // Parse size from response
+            long checkpoint_size = 0;
+            sscanf(ss_response.data, "%ld", &checkpoint_size);
+
+            // Add checkpoint to metadata
+            CheckpointMetadata *cp = &file->checkpoints[file->checkpoint_count++];
+            strcpy(cp->tag, checkpoint_tag);
+            cp->created = time(NULL);
+            strcpy(cp->created_by, msg->username);
+            cp->size = checkpoint_size;
+
+            save_metadata();
+
+            response.operation = OP_ACK;
+            response.error_code = ERR_SUCCESS;
+            sprintf(response.data, "Checkpoint '%s' created successfully!", checkpoint_tag);
+        } else {
+            response.operation = OP_ERROR;
+            response.error_code = ss_response.error_code;
+            strcpy(response.data, ss_response.data);
+        }
+    } else {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to connect to storage server");
+    }
+
+    send(client_sock, &response, sizeof(Message), 0);
+    log_message("NM", "Checkpoint created: %s for %s by %s", checkpoint_tag, msg->filename, msg->username);
+    pthread_mutex_unlock(&nm.lock);
+}
+
+void handle_view_checkpoint(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    int idx = trie_search(nm.file_trie, msg->filename);
+
+    if(idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FileMetadata *file = &nm.files[idx];
+
+    // Check permission
+    if(!check_permission(msg->filename, msg->username, ACCESS_READ)) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Permission denied");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Parse checkpoint tag from msg->data
+    char checkpoint_tag[MAX_FILENAME];
+    strncpy(checkpoint_tag, msg->data, MAX_FILENAME - 1);
+    checkpoint_tag[MAX_FILENAME - 1] = '\0';
+
+    // Find checkpoint
+    int cp_idx = -1;
+    for(int i = 0; i < file->checkpoint_count; i++) {
+        if(strcmp(file->checkpoints[i].tag, checkpoint_tag) == 0) {
+            cp_idx = i;
+            break;
+        }
+    }
+
+    if(cp_idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "Checkpoint not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Forward to storage server
+    int ss_idx = file->ss_index;
+    pthread_mutex_unlock(&nm.lock);
+
+    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in ss_addr;
+    ss_addr.sin_family = AF_INET;
+    ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
+    inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+
+    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+        Message ss_msg;
+        ss_msg.operation = OP_VIEWCHECKPOINT;
+        strcpy(ss_msg.filename, msg->filename);
+        strcpy(ss_msg.username, msg->username);
+        strcpy(ss_msg.data, checkpoint_tag);
+
+        send(ss_sock, &ss_msg, sizeof(Message), 0);
+        Message ss_response;
+        recv(ss_sock, &ss_response, sizeof(Message), 0);
+        close(ss_sock);
+
+        send(client_sock, &ss_response, sizeof(Message), 0);
+    } else {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to connect to storage server");
+        send(client_sock, &response, sizeof(Message), 0);
+    }
+}
+
+void handle_revert(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    int idx = trie_search(nm.file_trie, msg->filename);
+
+    if(idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FileMetadata *file = &nm.files[idx];
+
+    // Check permission (write access required)
+    if(!check_permission(msg->filename, msg->username, ACCESS_WRITE)) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Permission denied");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Parse checkpoint tag from msg->data
+    char checkpoint_tag[MAX_FILENAME];
+    strncpy(checkpoint_tag, msg->data, MAX_FILENAME - 1);
+    checkpoint_tag[MAX_FILENAME - 1] = '\0';
+
+    // Find checkpoint
+    int cp_idx = -1;
+    for(int i = 0; i < file->checkpoint_count; i++) {
+        if(strcmp(file->checkpoints[i].tag, checkpoint_tag) == 0) {
+            cp_idx = i;
+            break;
+        }
+    }
+
+    if(cp_idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "Checkpoint not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Forward to storage server
+    int ss_idx = file->ss_index;
+    pthread_mutex_unlock(&nm.lock);
+
+    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in ss_addr;
+    ss_addr.sin_family = AF_INET;
+    ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
+    inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+
+    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+        Message ss_msg;
+        ss_msg.operation = OP_REVERT;
+        strcpy(ss_msg.filename, msg->filename);
+        strcpy(ss_msg.username, msg->username);
+        // Include folder path and checkpoint tag: "FOLDER|folder_path|TAG|checkpoint_tag"
+        if(file->folder_path[0] != '\0') {
+            sprintf(ss_msg.data, "FOLDER|%s|TAG|%s", file->folder_path, checkpoint_tag);
+        } else {
+            sprintf(ss_msg.data, "FOLDER||TAG|%s", checkpoint_tag);
+        }
+
+        send(ss_sock, &ss_msg, sizeof(Message), 0);
+        Message ss_response;
+        recv(ss_sock, &ss_response, sizeof(Message), 0);
+        close(ss_sock);
+
+        if(ss_response.error_code == ERR_SUCCESS) {
+            // Update file metadata
+            pthread_mutex_lock(&nm.lock);
+            file->last_modified = time(NULL);
+            strcpy(file->last_accessed_by, msg->username);
+            save_metadata();
+            pthread_mutex_unlock(&nm.lock);
+        }
+
+        send(client_sock, &ss_response, sizeof(Message), 0);
+    } else {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to connect to storage server");
+        send(client_sock, &response, sizeof(Message), 0);
+    }
+}
+
+void handle_list_checkpoints(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    int idx = trie_search(nm.file_trie, msg->filename);
+
+    if(idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FileMetadata *file = &nm.files[idx];
+
+    // Check permission
+    if(!check_permission(msg->filename, msg->username, ACCESS_READ)) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Permission denied");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    char result[MAX_BUFFER_SIZE] = "";
+    if(file->checkpoint_count == 0) {
+        strcpy(result, "--> No checkpoints found for this file\n");
+    } else {
+        for(int i = 0; i < file->checkpoint_count; i++) {
+            char time_str[64];
+            struct tm *tm_info = localtime(&file->checkpoints[i].created);
+            strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M", tm_info);
+
+            char line[256];
+            sprintf(line, "--> Tag: %s | Created: %s | By: %s | Size: %ld bytes\n",
+                    file->checkpoints[i].tag,
+                    time_str,
+                    file->checkpoints[i].created_by,
+                    file->checkpoints[i].size);
+            strcat(result, line);
+        }
+    }
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    strcpy(response.data, result);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    pthread_mutex_unlock(&nm.lock);
+}
+
+void handle_create_folder(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    
+    // Parse folder path from msg->data or msg->filename
+    char folder_path[MAX_PATH_LENGTH];
+    if(msg->data[0] != '\0') {
+        strncpy(folder_path, msg->data, MAX_PATH_LENGTH - 1);
+        folder_path[MAX_PATH_LENGTH - 1] = '\0';
+    } else {
+        strncpy(folder_path, msg->filename, MAX_PATH_LENGTH - 1);
+        folder_path[MAX_PATH_LENGTH - 1] = '\0';
+    }
+
+    // Validate folder path (no empty, no leading/trailing slashes)
+    if(folder_path[0] == '\0' || folder_path[0] == '/' || 
+       folder_path[strlen(folder_path)-1] == '/') {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_INVALID_COMMAND;
+        strcpy(response.data, "Invalid folder path");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Check if folder already exists
+    for(int i = 0; i < nm.folder_count; i++) {
+        if(strcmp(nm.folders[i].folder_path, folder_path) == 0) {
+            response.operation = OP_ERROR;
+            response.error_code = ERR_FILE_EXISTS;
+            strcpy(response.data, "Folder already exists");
+            send(client_sock, &response, sizeof(Message), 0);
+            pthread_mutex_unlock(&nm.lock);
+            return;
+        }
+    }
+
+    // Create folder entry
+    if(nm.folder_count >= MAX_FILES) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Maximum folders limit reached");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FolderMetadata *folder = &nm.folders[nm.folder_count++];
+    strcpy(folder->folder_path, folder_path);
+    strcpy(folder->owner, msg->username);
+    folder->created = time(NULL);
+
+    // Forward to storage server to create directory
+    if(nm.ss_count > 0) {
+        int ss_idx = 0; // Use first SS for folder creation
+        int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in ss_addr;
+        ss_addr.sin_family = AF_INET;
+        ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
+        inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+
+        if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+            Message ss_msg;
+            ss_msg.operation = OP_CREATEFOLDER;
+            strcpy(ss_msg.username, msg->username);
+            strcpy(ss_msg.data, folder_path);
+            send(ss_sock, &ss_msg, sizeof(Message), 0);
+            Message ss_response;
+            recv(ss_sock, &ss_response, sizeof(Message), 0);
+            close(ss_sock);
+        }
+    }
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    sprintf(response.data, "Folder '%s' created successfully!", folder_path);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    log_message("NM", "Folder created: %s by %s", folder_path, msg->username);
+    pthread_mutex_unlock(&nm.lock);
+}
+
+void handle_move(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    
+    // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
+    char actual_filename[MAX_FILENAME];
+    char folder_path_from_filename[MAX_PATH_LENGTH] = "";
+    char *slash_pos = strrchr(msg->filename, '/'); // Use LAST slash for nested paths
+    if(slash_pos) {
+        int folder_len = slash_pos - msg->filename;
+        strncpy(folder_path_from_filename, msg->filename, folder_len);
+        folder_path_from_filename[folder_len] = '\0';
+        strcpy(actual_filename, slash_pos + 1);
+    } else {
+        strcpy(actual_filename, msg->filename);
+    }
+    
+    int idx = trie_search(nm.file_trie, actual_filename);
+
+    if(idx == -1) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Verify folder path matches if folder was specified in filename
+    if(folder_path_from_filename[0] != '\0' && 
+       strcmp(nm.files[idx].folder_path, folder_path_from_filename) != 0) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found in specified folder");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    FileMetadata *file = &nm.files[idx];
+
+    // Check permission (owner only)
+    if(strcmp(file->owner, msg->username) != 0) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Only the file owner can move files");
+        send(client_sock, &response, sizeof(Message), 0);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+
+    // Parse target folder from msg->data
+    char target_folder[MAX_PATH_LENGTH];
+    strncpy(target_folder, msg->data, MAX_PATH_LENGTH - 1);
+    target_folder[MAX_PATH_LENGTH - 1] = '\0';
+
+    // Validate target folder exists (or create it)
+    int folder_exists = 0;
+    for(int i = 0; i < nm.folder_count; i++) {
+        if(strcmp(nm.folders[i].folder_path, target_folder) == 0) {
+            folder_exists = 1;
+            break;
+        }
+    }
+
+    if(!folder_exists && target_folder[0] != '\0') {
+        // Create folder if it doesn't exist
+        if(nm.folder_count < MAX_FILES) {
+            FolderMetadata *folder = &nm.folders[nm.folder_count++];
+            strcpy(folder->folder_path, target_folder);
+            strcpy(folder->owner, msg->username);
+            folder->created = time(NULL);
+        }
+    }
+
+    // Save old folder path before updating
+    char old_folder_path[MAX_PATH_LENGTH];
+    strcpy(old_folder_path, file->folder_path);
+
+    // Update file's folder path
+    strcpy(file->folder_path, target_folder);
+
+    // Forward to storage server to move file physically
+    int ss_idx = file->ss_index;
+    pthread_mutex_unlock(&nm.lock);
+
+    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in ss_addr;
+    ss_addr.sin_family = AF_INET;
+    ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
+    inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+
+    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+        Message ss_msg;
+        ss_msg.operation = OP_MOVE;
+        strcpy(ss_msg.filename, actual_filename); // Send actual filename, not full path
+        strcpy(ss_msg.username, msg->username);
+        // Format: "OLD_FOLDER|old_path|NEW_FOLDER|new_path" or just "new_path" if old is empty
+        if(old_folder_path[0] != '\0') {
+            sprintf(ss_msg.data, "OLD_FOLDER|%s|NEW_FOLDER|%s", old_folder_path, target_folder);
+        } else {
+            sprintf(ss_msg.data, "OLD_FOLDER||NEW_FOLDER|%s", target_folder);
+        }
+        send(ss_sock, &ss_msg, sizeof(Message), 0);
+        Message ss_response;
+        recv(ss_sock, &ss_response, sizeof(Message), 0);
+        close(ss_sock);
+
+        if(ss_response.error_code == ERR_SUCCESS) {
+            pthread_mutex_lock(&nm.lock);
+            save_metadata();
+            pthread_mutex_unlock(&nm.lock);
+        }
+
+        send(client_sock, &ss_response, sizeof(Message), 0);
+    } else {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to connect to storage server");
+        send(client_sock, &response, sizeof(Message), 0);
+    }
+}
+
+void handle_view_folder(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    Message response;
+    
+    // Parse folder path from msg->data or msg->filename
+    char folder_path[MAX_PATH_LENGTH];
+    if(msg->data[0] != '\0') {
+        strncpy(folder_path, msg->data, MAX_PATH_LENGTH - 1);
+        folder_path[MAX_PATH_LENGTH - 1] = '\0';
+    } else {
+        strncpy(folder_path, msg->filename, MAX_PATH_LENGTH - 1);
+        folder_path[MAX_PATH_LENGTH - 1] = '\0';
+    }
+
+    char result[MAX_BUFFER_SIZE] = "";
+    int found = 0;
+
+    for(int i = 0; i < nm.file_count; i++) {
+        int has_access = check_permission(nm.files[i].filename, msg->username, ACCESS_READ);
+        if(!has_access) continue;
+
+        // Check if file is in the requested folder
+        if(strcmp(nm.files[i].folder_path, folder_path) == 0) {
+            strcat(result, "--> ");
+            strcat(result, nm.files[i].filename);
+            strcat(result, "\n");
+            found = 1;
+        }
+    }
+
+    if(!found) {
+        sprintf(result, "--> No files found in folder '%s'\n", folder_path);
+    }
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    strcpy(response.data, result);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    pthread_mutex_unlock(&nm.lock);
+}
+
+// Async replication function (non-blocking)
+void* replicate_file_async(void *arg) {
+    struct {
+        char filename[MAX_FILENAME];
+        int primary_ss_idx;
+        int replica_ss_idx;
+        char folder_path[MAX_PATH_LENGTH];
+    } *repl_args = (typeof(repl_args))arg;
+
+    // Read file from primary SS
+    int primary_sock = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in primary_addr;
+    primary_addr.sin_family = AF_INET;
+    primary_addr.sin_port = htons(nm.storage_servers[repl_args->primary_ss_idx].client_port);
+    inet_pton(AF_INET, nm.storage_servers[repl_args->primary_ss_idx].ip, &primary_addr.sin_addr);
+
+    if(connect(primary_sock, (struct sockaddr*)&primary_addr, sizeof(primary_addr)) == 0) {
+        Message read_msg;
+        read_msg.operation = OP_READ;
+        strcpy(read_msg.filename, repl_args->filename);
+        if(repl_args->folder_path[0] != '\0') {
+            strcpy(read_msg.data, repl_args->folder_path);
+        }
+
+        send(primary_sock, &read_msg, sizeof(Message), 0);
+        Message read_response;
+        recv(primary_sock, &read_response, sizeof(Message), 0);
+        close(primary_sock);
+
+        if(read_response.error_code == ERR_SUCCESS) {
+            // Write to replica SS
+            int replica_sock = socket(AF_INET, SOCK_STREAM, 0);
+            struct sockaddr_in replica_addr;
+            replica_addr.sin_family = AF_INET;
+            replica_addr.sin_port = htons(nm.storage_servers[repl_args->replica_ss_idx].client_port);
+            inet_pton(AF_INET, nm.storage_servers[repl_args->replica_ss_idx].ip, &replica_addr.sin_addr);
+
+            if(connect(replica_sock, (struct sockaddr*)&replica_addr, sizeof(replica_addr)) == 0) {
+                Message sync_msg;
+                sync_msg.operation = OP_SYNC_FILE;
+                strcpy(sync_msg.filename, repl_args->filename);
+                strcpy(sync_msg.data, read_response.data); // File content
+                if(repl_args->folder_path[0] != '\0') {
+                    // Include folder path somehow - use a special format
+                    char sync_data[MAX_BUFFER_SIZE];
+                    sprintf(sync_data, "FOLDER|%s|CONTENT|%s", repl_args->folder_path, read_response.data);
+                    strncpy(sync_msg.data, sync_data, MAX_BUFFER_SIZE - 1);
+                }
+
+                send(replica_sock, &sync_msg, sizeof(Message), 0);
+                Message sync_response;
+                recv(replica_sock, &sync_response, sizeof(Message), 0);
+                close(replica_sock);
+
+                if(sync_response.error_code == ERR_SUCCESS) {
+                    log_message("NM", "File replicated: %s from SS%d to SS%d", 
+                                repl_args->filename, repl_args->primary_ss_idx, repl_args->replica_ss_idx);
+                } else {
+                    log_message("NM", "Replication failed: %s to SS%d", 
+                                repl_args->filename, repl_args->replica_ss_idx);
+                }
+            }
+        }
+    }
+
+    free(repl_args);
+    return NULL;
+}
+
+void handle_heartbeat(int client_sock, Message *msg) {
+    pthread_mutex_lock(&nm.lock);
+
+    // Find SS by IP/port
+    struct sockaddr_in addr;
+    socklen_t addr_len = sizeof(addr);
+    getpeername(client_sock, (struct sockaddr*)&addr, &addr_len);
+    char ss_ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &addr.sin_addr, ss_ip, INET_ADDRSTRLEN);
+    int ss_port = ntohs(addr.sin_port);
+
+    // Find matching SS
+    for(int i = 0; i < nm.ss_count; i++) {
+        if(strcmp(nm.storage_servers[i].ip, ss_ip) == 0 && 
+           nm.storage_servers[i].nm_port == ss_port) {
+            nm.storage_servers[i].last_heartbeat = time(NULL);
+            if(!nm.storage_servers[i].is_active) {
+                nm.storage_servers[i].is_active = 1;
+                log_message("NM", "Storage Server %d (%s:%d) recovered", i, ss_ip, ss_port);
+            }
+            break;
+        }
+    }
+
+    Message response;
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    send(client_sock, &response, sizeof(Message), 0);
+
+    pthread_mutex_unlock(&nm.lock);
+}
+
+// Background thread to monitor SS health
+void* monitor_ss_health(void *arg) {
+    while(1) {
+        sleep(5); // Check every 5 seconds
+
+        pthread_mutex_lock(&nm.lock);
+        time_t now = time(NULL);
+        for(int i = 0; i < nm.ss_count; i++) {
+            if(nm.storage_servers[i].is_active) {
+                // If no heartbeat for 15 seconds, mark as down
+                if(now - nm.storage_servers[i].last_heartbeat > 15) {
+                    nm.storage_servers[i].is_active = 0;
+                    log_message("NM", "Storage Server %d (%s:%d) marked as DOWN (no heartbeat for %ld seconds)",
+                                i, nm.storage_servers[i].ip, nm.storage_servers[i].nm_port,
+                                now - nm.storage_servers[i].last_heartbeat);
+                }
+            }
+        }
+        pthread_mutex_unlock(&nm.lock);
+    }
+    return NULL;
 }
 
 void update_file_size(const char *filename) {
@@ -1263,6 +2392,93 @@ void* handle_client(void *arg) {
                 log_message("NM", "Response to %s (%s:%d): LIST completed",
                             msg.username, client_ip, client_port);
                 break;
+            case OP_REQUEST_ACCESS:
+                handle_request_access(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): REQUEST_ACCESS completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_LIST_REQUESTS:
+                handle_list_requests(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): LIST_REQUESTS completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_APPROVE_REQUEST:
+                handle_approve_request(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): APPROVE_REQUEST completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_REJECT_REQUEST:
+                handle_reject_request(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): REJECT_REQUEST completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_CHECKPOINT:
+                handle_checkpoint(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): CHECKPOINT completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_VIEWCHECKPOINT:
+                handle_view_checkpoint(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): VIEWCHECKPOINT completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_REVERT:
+                handle_revert(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): REVERT completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_LISTCHECKPOINTS:
+                handle_list_checkpoints(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): LISTCHECKPOINTS completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_CREATEFOLDER:
+                handle_create_folder(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): CREATEFOLDER completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_MOVE:
+                handle_move(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): MOVE completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_VIEWFOLDER:
+                handle_view_folder(client_sock, &msg);
+                log_message("NM", "Response to %s (%s:%d): VIEWFOLDER completed",
+                            msg.username, client_ip, client_port);
+                break;
+            case OP_HEARTBEAT:
+                handle_heartbeat(client_sock, &msg);
+                break;
+            case OP_GET_EDITORS:
+                // Forward to storage server
+                {
+                    int idx = trie_search(nm.file_trie, msg.filename);
+                    if(idx != -1) {
+                        int ss_idx = nm.files[idx].ss_index;
+                        if(!nm.storage_servers[ss_idx].is_active && 
+                           nm.files[idx].replica_ss_index >= 0 &&
+                           nm.files[idx].replica_ss_index < nm.ss_count &&
+                           nm.storage_servers[nm.files[idx].replica_ss_index].is_active) {
+                            ss_idx = nm.files[idx].replica_ss_index;
+                        }
+                        
+                        int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                        struct sockaddr_in ss_addr;
+                        ss_addr.sin_family = AF_INET;
+                        ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
+                        inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+                        
+                        if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+                            send(ss_sock, &msg, sizeof(Message), 0);
+                            Message ss_response;
+                            recv(ss_sock, &ss_response, sizeof(Message), 0);
+                            send(client_sock, &ss_response, sizeof(Message), 0);
+                            close(ss_sock);
+                        }
+                    }
+                }
+                break;
             case OP_DELETE:
                 handle_delete(client_sock, &msg);
                 break;
@@ -1277,7 +2493,21 @@ void* handle_client(void *arg) {
             {
                 // These operations require SS info but don't update file size
                 pthread_mutex_lock(&nm.lock);
-                int idx = trie_search(nm.file_trie, msg.filename);
+                
+                // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
+                char actual_filename[MAX_FILENAME];
+                char folder_path_from_filename[MAX_PATH_LENGTH] = "";
+                char *slash_pos = strrchr(msg.filename, '/'); // Use LAST slash for nested paths
+                if(slash_pos) {
+                    int folder_len = slash_pos - msg.filename;
+                    strncpy(folder_path_from_filename, msg.filename, folder_len);
+                    folder_path_from_filename[folder_len] = '\0';
+                    strcpy(actual_filename, slash_pos + 1);
+                } else {
+                    strcpy(actual_filename, msg.filename);
+                }
+                
+                int idx = trie_search(nm.file_trie, actual_filename);
 
                 Message response;
                 if(idx == -1) {
@@ -1288,8 +2518,18 @@ void* handle_client(void *arg) {
                                 msg.username, client_ip, client_port,
                                 msg.operation == OP_READ ? "READ" : "STREAM");
                 } else {
-                    // Check permissions
-                    if(!check_permission(msg.filename, msg.username, ACCESS_READ)) {
+                    // Verify folder path matches if folder was specified in filename
+                    if(folder_path_from_filename[0] != '\0' && 
+                       strcmp(nm.files[idx].folder_path, folder_path_from_filename) != 0) {
+                        response.operation = OP_ERROR;
+                        response.error_code = ERR_FILE_NOT_FOUND;
+                        send(client_sock, &response, sizeof(Message), 0);
+                        pthread_mutex_unlock(&nm.lock);
+                        break;
+                    }
+                    
+                    // Check permissions (use actual filename)
+                    if(!check_permission(actual_filename, msg.username, ACCESS_READ)) {
                         response.operation = OP_ERROR;
                         response.error_code = ERR_PERMISSION_DENIED;
                         send(client_sock, &response, sizeof(Message), 0);
@@ -1297,14 +2537,18 @@ void* handle_client(void *arg) {
                                     msg.username, client_ip, client_port,
                                     msg.operation == OP_READ ? "READ" : "STREAM");
                     } else {
-                        // Update file size before read
-                        update_file_size(msg.filename);
+                        // Update file size before read (use actual filename)
+                        update_file_size(actual_filename);
 
-                        // Send SS info to client
+                        // Send SS info to client (include folder path if present)
                         StorageServerInfo *ss = &nm.storage_servers[nm.files[idx].ss_index];
                         response.operation = OP_ACK;
                         response.error_code = ERR_SUCCESS;
-                        sprintf(response.data, "%s %d", ss->ip, ss->client_port);
+                        if(nm.files[idx].folder_path[0] != '\0') {
+                            sprintf(response.data, "%s %d %s", ss->ip, ss->client_port, nm.files[idx].folder_path);
+                        } else {
+                            sprintf(response.data, "%s %d", ss->ip, ss->client_port);
+                        }
                         send(client_sock, &response, sizeof(Message), 0);
 
                         // Update last accessed
@@ -1325,7 +2569,21 @@ void* handle_client(void *arg) {
             {
                 // These operations require SS info and update metadata
                 pthread_mutex_lock(&nm.lock);
-                int idx = trie_search(nm.file_trie, msg.filename);
+                
+                // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
+                char actual_filename[MAX_FILENAME];
+                char folder_path_from_filename[MAX_PATH_LENGTH] = "";
+                char *slash_pos = strrchr(msg.filename, '/'); // Use LAST slash for nested paths
+                if(slash_pos) {
+                    int folder_len = slash_pos - msg.filename;
+                    strncpy(folder_path_from_filename, msg.filename, folder_len);
+                    folder_path_from_filename[folder_len] = '\0';
+                    strcpy(actual_filename, slash_pos + 1);
+                } else {
+                    strcpy(actual_filename, msg.filename);
+                }
+                
+                int idx = trie_search(nm.file_trie, actual_filename);
 
                 Message response;
                 if(idx == -1) {
@@ -1337,8 +2595,18 @@ void* handle_client(void *arg) {
                                 msg.operation == OP_WRITE ? "WRITE" : "UNDO");
                     pthread_mutex_unlock(&nm.lock);
                 } else {
-                    // Check permissions
-                    if(!check_permission(msg.filename, msg.username, ACCESS_WRITE)) {
+                    // Verify folder path matches if folder was specified in filename
+                    if(folder_path_from_filename[0] != '\0' && 
+                       strcmp(nm.files[idx].folder_path, folder_path_from_filename) != 0) {
+                        response.operation = OP_ERROR;
+                        response.error_code = ERR_FILE_NOT_FOUND;
+                        send(client_sock, &response, sizeof(Message), 0);
+                        pthread_mutex_unlock(&nm.lock);
+                        break;
+                    }
+                    
+                    // Check permissions (use actual filename)
+                    if(!check_permission(actual_filename, msg.username, ACCESS_WRITE)) {
                         response.operation = OP_ERROR;
                         response.error_code = ERR_PERMISSION_DENIED;
                         send(client_sock, &response, sizeof(Message), 0);
@@ -1347,11 +2615,25 @@ void* handle_client(void *arg) {
                                     msg.operation == OP_WRITE ? "WRITE" : "UNDO");
                         pthread_mutex_unlock(&nm.lock);
                     } else {
-                        // Send SS info to client
-                        StorageServerInfo *ss = &nm.storage_servers[nm.files[idx].ss_index];
+                        // Send SS info to client (use replica if primary is down)
+                        int ss_idx = nm.files[idx].ss_index;
+                        if(!nm.storage_servers[ss_idx].is_active && 
+                           nm.files[idx].replica_ss_index >= 0 &&
+                           nm.files[idx].replica_ss_index < nm.ss_count &&
+                           nm.storage_servers[nm.files[idx].replica_ss_index].is_active) {
+                            ss_idx = nm.files[idx].replica_ss_index;
+                            log_message("NM", "Using replica SS%d for file %s (primary SS%d is down)", 
+                                        ss_idx, msg.filename, nm.files[idx].ss_index);
+                        }
+
+                        StorageServerInfo *ss = &nm.storage_servers[ss_idx];
                         response.operation = OP_ACK;
                         response.error_code = ERR_SUCCESS;
-                        sprintf(response.data, "%s %d", ss->ip, ss->client_port);
+                        if(nm.files[idx].folder_path[0] != '\0') {
+                            sprintf(response.data, "%s %d %s", ss->ip, ss->client_port, nm.files[idx].folder_path);
+                        } else {
+                            sprintf(response.data, "%s %d", ss->ip, ss->client_port);
+                        }
                         send(client_sock, &response, sizeof(Message), 0);
 
                         // Update metadata immediately
@@ -1359,6 +2641,26 @@ void* handle_client(void *arg) {
                         nm.files[idx].last_modified = nm.files[idx].last_accessed;
                         strcpy(nm.files[idx].last_accessed_by, msg.username);
                         save_metadata();
+
+                        // Trigger async replication if replica exists
+                        if(msg.operation == OP_WRITE && nm.files[idx].replica_ss_index >= 0 && 
+                           nm.files[idx].replica_ss_index < nm.ss_count &&
+                           nm.storage_servers[nm.files[idx].replica_ss_index].is_active) {
+                            struct {
+                                char filename[MAX_FILENAME];
+                                int primary_ss_idx;
+                                int replica_ss_idx;
+                                char folder_path[MAX_PATH_LENGTH];
+                            } *repl_args = malloc(sizeof(*repl_args));
+                            strcpy(repl_args->filename, msg.filename);
+                            repl_args->primary_ss_idx = nm.files[idx].ss_index;
+                            repl_args->replica_ss_idx = nm.files[idx].replica_ss_index;
+                            strcpy(repl_args->folder_path, nm.files[idx].folder_path);
+
+                            pthread_t repl_thread;
+                            pthread_create(&repl_thread, NULL, replicate_file_async, repl_args);
+                            pthread_detach(repl_thread);
+                        }
 
                         log_message("NM", "Response to %s (%s:%d): Redirected to SS%d (%s:%d) for %s",
                                     msg.username, client_ip, client_port, nm.files[idx].ss_index,
@@ -1396,6 +2698,11 @@ int main() {
     listen(server_sock, 50);
 
     log_message("NM", "Name Server started successfully");
+
+    // Start background thread for SS health monitoring
+    pthread_t monitor_thread;
+    pthread_create(&monitor_thread, NULL, monitor_ss_health, NULL);
+    pthread_detach(monitor_thread);
 
     while(1) {
         struct sockaddr_in client_addr;

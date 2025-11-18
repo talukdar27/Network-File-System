@@ -2,6 +2,7 @@
 
 #define STORAGE_DIR "./storage"
 #define UNDO_SUFFIX ".undo"
+#define CHECKPOINT_DIR "checkpoints"
 
 typedef struct {
     char filename[MAX_FILENAME];
@@ -9,6 +10,7 @@ typedef struct {
     pthread_mutex_t lock;
     int client_sock;        // Track which client holds the lock
     time_t lock_time;       // When lock was acquired
+    char editor_username[MAX_USERNAME]; // Track who is editing
 } SentenceLock;
 
 typedef struct {
@@ -25,6 +27,9 @@ StorageServer ss;
 // Lock timeout in seconds
 #define LOCK_TIMEOUT 30
 
+// Forward declarations
+void* send_heartbeat(void *arg);
+
 void init_storage_server(int nm_port, int client_port, const char *nm_ip) {
     ss.nm_port = nm_port;
     ss.client_port = client_port;
@@ -34,13 +39,38 @@ void init_storage_server(int nm_port, int client_port, const char *nm_ip) {
 
     // Create storage directory if not exists
     mkdir(STORAGE_DIR, 0777);
+    
+    // Create checkpoints directory if not exists
+    char checkpoint_base[MAX_PATH_LENGTH];
+    sprintf(checkpoint_base, "%s/%s", STORAGE_DIR, CHECKPOINT_DIR);
+    mkdir(checkpoint_base, 0777);
 
     log_message("SS", "Storage Server initialized (NM:%d, Client:%d)",
                 nm_port, client_port);
+
+    // Start heartbeat thread
+    pthread_t heartbeat_thread;
+    pthread_create(&heartbeat_thread, NULL, send_heartbeat, NULL);
+    pthread_detach(heartbeat_thread);
 }
 
 char* get_file_path(const char *filename, char *buffer) {
+    // For backward compatibility, if no folder path is provided, use root
     sprintf(buffer, "%s/%s", STORAGE_DIR, filename);
+    return buffer;
+}
+
+char* get_file_path_with_folder(const char *filename, const char *folder_path, char *buffer) {
+    if(folder_path && folder_path[0] != '\0') {
+        // Create folder structure if needed
+        char folder_full_path[MAX_PATH_LENGTH];
+        sprintf(folder_full_path, "%s/%s", STORAGE_DIR, folder_path);
+        mkdir(folder_full_path, 0777);
+        
+        sprintf(buffer, "%s/%s/%s", STORAGE_DIR, folder_path, filename);
+    } else {
+        sprintf(buffer, "%s/%s", STORAGE_DIR, filename);
+    }
     return buffer;
 }
 
@@ -77,6 +107,7 @@ pthread_mutex_t* get_sentence_lock(const char *filename, int sentence_num, int c
     lock->sentence_num = sentence_num;
     lock->client_sock = -1;
     lock->lock_time = 0;
+    lock->editor_username[0] = '\0';
     pthread_mutex_init(&lock->lock, NULL);
 
     pthread_mutex_unlock(&ss.global_lock);
@@ -141,7 +172,15 @@ void update_locks_after_split(const char *filename, int split_sentence_num, int 
 
 void handle_create(int client_sock, Message *msg) {
     char filepath[MAX_PATH_LENGTH];
-    get_file_path(msg->filename, filepath);
+    
+    // Check if folder path is provided in msg->data
+    if(msg->data[0] != '\0' && strchr(msg->data, '/') == NULL) {
+        // msg->data contains folder path
+        get_file_path_with_folder(msg->filename, msg->data, filepath);
+    } else {
+        // Backward compatible - no folder
+        get_file_path(msg->filename, filepath);
+    }
 
     Message response;
 
@@ -163,12 +202,24 @@ void handle_create(int client_sock, Message *msg) {
 
 void handle_read(int client_sock, Message *msg) {
     char filepath[MAX_PATH_LENGTH];
-    get_file_path(msg->filename, filepath);
+    // Check if folder path is provided in msg->data
+    // If msg->data is empty or contains spaces, it's not a folder path
+    if(msg->data[0] != '\0' && strchr(msg->data, ' ') == NULL) {
+        // msg->data contains folder path
+        get_file_path_with_folder(msg->filename, msg->data, filepath);
+    } else {
+        // Backward compatible - no folder or data contains something else
+        get_file_path(msg->filename, filepath);
+    }
+
+    log_message("SS", "handle_read: filename=%s, data='%s', filepath=%s", 
+                msg->filename, msg->data, filepath);
 
     Message response;
 
     FILE *fp = fopen(filepath, "r");
     if(!fp) {
+        log_message("SS", "File not found at path: %s (errno: %d)", filepath, errno);
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         send(client_sock, &response, sizeof(Message), 0);
@@ -184,10 +235,16 @@ void handle_read(int client_sock, Message *msg) {
 
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
+    memset(response.data, 0, MAX_BUFFER_SIZE); // Clear first
     strncpy(response.data, content, MAX_BUFFER_SIZE - 1);
-    send(client_sock, &response, sizeof(Message), 0);
+    response.data[MAX_BUFFER_SIZE - 1] = '\0'; // Ensure null termination
+    
+    int sent = send(client_sock, &response, sizeof(Message), 0);
+    if(sent < 0) {
+        log_message("SS", "Failed to send read response: %s", strerror(errno));
+    }
 
-    log_message("SS", "File read: %s", msg->filename);
+    log_message("SS", "File read: %s (sent %d bytes)", msg->filename, sent);
 }
 
 // Helper function to trim whitespace from start and end of string
@@ -300,13 +357,38 @@ void split_into_sentences(const char *content, char sentences[][MAX_SENTENCE_LEN
 }
 
 void handle_write(int client_sock, Message *msg) {
+    log_message("SS", "handle_write called for %s sentence %d", msg->filename, msg->sentence_num);
     char filepath[MAX_PATH_LENGTH];
-    get_file_path(msg->filename, filepath);
+    // Check if folder path is provided in msg->data (before word updates start)
+    // Store original folder path before msg->data gets overwritten
+    char folder_path[MAX_PATH_LENGTH] = "";
+    if(msg->data[0] != '\0' && strchr(msg->data, '/') == NULL && strchr(msg->data, ' ') == NULL) {
+        strncpy(folder_path, msg->data, MAX_PATH_LENGTH - 1);
+        folder_path[MAX_PATH_LENGTH - 1] = '\0';
+        get_file_path_with_folder(msg->filename, folder_path, filepath);
+    } else {
+        get_file_path(msg->filename, filepath);
+    }
+    log_message("SS", "File path determined: %s", filepath);
 
     Message response;
 
-    // Lock the sentence
+    // Lock the sentence and update editor info
+    log_message("SS", "Getting sentence lock...");
     pthread_mutex_t *lock = get_sentence_lock(msg->filename, msg->sentence_num, client_sock);
+    log_message("SS", "Got sentence lock: %p", (void*)lock);
+    
+    // Update editor username for this lock (need to re-acquire global_lock)
+    pthread_mutex_lock(&ss.global_lock);
+    for(int i = 0; i < ss.lock_count; i++) {
+        if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+           ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+            strncpy(ss.sentence_locks[i].editor_username, msg->username, MAX_USERNAME - 1);
+            ss.sentence_locks[i].editor_username[MAX_USERNAME - 1] = '\0';
+            break;
+        }
+    }
+    pthread_mutex_unlock(&ss.global_lock);
 
     if(!lock) {
         response.operation = OP_ERROR;
@@ -1001,7 +1083,15 @@ void handle_write(int client_sock, Message *msg) {
 
 void handle_delete(int client_sock, Message *msg) {
     char filepath[MAX_PATH_LENGTH];
+    // For delete, we need to search in all possible locations
+    // Try root first (backward compatible), then try with folder if provided
     get_file_path(msg->filename, filepath);
+    
+    // If file not found and folder path might be in msg->data, try with folder
+    if(access(filepath, F_OK) != 0 && msg->data[0] != '\0' && 
+       strchr(msg->data, '/') == NULL && strchr(msg->data, ' ') == NULL) {
+        get_file_path_with_folder(msg->filename, msg->data, filepath);
+    }
 
     Message response;
 
@@ -1026,7 +1116,12 @@ void handle_delete(int client_sock, Message *msg) {
 
 void handle_stream(int client_sock, Message *msg) {
     char filepath[MAX_PATH_LENGTH];
-    get_file_path(msg->filename, filepath);
+    // Check if folder path is provided in msg->data
+    if(msg->data[0] != '\0' && strchr(msg->data, '/') == NULL && strchr(msg->data, ' ') == NULL) {
+        get_file_path_with_folder(msg->filename, msg->data, filepath);
+    } else {
+        get_file_path(msg->filename, filepath);
+    }
 
     FILE *fp = fopen(filepath, "r");
     if(!fp) {
@@ -1092,7 +1187,12 @@ void handle_stream(int client_sock, Message *msg) {
 void handle_undo(int client_sock, Message *msg) {
     char filepath[MAX_PATH_LENGTH];
     char undo_path[MAX_PATH_LENGTH];
-    get_file_path(msg->filename, filepath);
+    // Check if folder path is provided in msg->data
+    if(msg->data[0] != '\0' && strchr(msg->data, '/') == NULL && strchr(msg->data, ' ') == NULL) {
+        get_file_path_with_folder(msg->filename, msg->data, filepath);
+    } else {
+        get_file_path(msg->filename, filepath);
+    }
     sprintf(undo_path, "%s%s", filepath, UNDO_SUFFIX);
 
     Message response;
@@ -1158,6 +1258,431 @@ void handle_exec_request(int client_sock, Message *msg) {
     log_message("SS", "File sent for execution: %s", msg->filename);
 }
 
+void handle_checkpoint(int client_sock, Message *msg) {
+    char filepath[MAX_PATH_LENGTH];
+    get_file_path(msg->filename, filepath);
+
+    Message response;
+
+    // Parse checkpoint tag from msg->data
+    char checkpoint_tag[MAX_FILENAME];
+    strncpy(checkpoint_tag, msg->data, MAX_FILENAME - 1);
+    checkpoint_tag[MAX_FILENAME - 1] = '\0';
+
+    // Read current file content
+    FILE *fp = fopen(filepath, "r");
+    if(!fp) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        return;
+    }
+
+    char content[MAX_BUFFER_SIZE] = "";
+    size_t bytes_read = fread(content, 1, MAX_BUFFER_SIZE - 1, fp);
+    content[bytes_read] = '\0';
+    fclose(fp);
+
+    // Create checkpoint directory for this file
+    char checkpoint_dir[MAX_PATH_LENGTH];
+    sprintf(checkpoint_dir, "%s/%s/%s", STORAGE_DIR, CHECKPOINT_DIR, msg->filename);
+    mkdir(checkpoint_dir, 0777);
+
+    // Create checkpoint file
+    char checkpoint_path[MAX_PATH_LENGTH];
+    sprintf(checkpoint_path, "%s/%s", checkpoint_dir, checkpoint_tag);
+
+    fp = fopen(checkpoint_path, "w");
+    if(fp) {
+        fwrite(content, 1, strlen(content), fp);
+        fclose(fp);
+
+        response.operation = OP_ACK;
+        response.error_code = ERR_SUCCESS;
+        sprintf(response.data, "%ld", (long)strlen(content));
+        log_message("SS", "Checkpoint created: %s for %s (%ld bytes)", checkpoint_tag, msg->filename, (long)strlen(content));
+    } else {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to create checkpoint");
+    }
+
+    send(client_sock, &response, sizeof(Message), 0);
+}
+
+void handle_view_checkpoint(int client_sock, Message *msg) {
+    // Checkpoint path doesn't use folder - checkpoints are stored separately
+    Message response;
+
+    // Parse checkpoint tag from msg->data
+    char checkpoint_tag[MAX_FILENAME];
+    strncpy(checkpoint_tag, msg->data, MAX_FILENAME - 1);
+    checkpoint_tag[MAX_FILENAME - 1] = '\0';
+
+    // Build checkpoint path
+    char checkpoint_path[MAX_PATH_LENGTH];
+    sprintf(checkpoint_path, "%s/%s/%s/%s", STORAGE_DIR, CHECKPOINT_DIR, msg->filename, checkpoint_tag);
+
+    FILE *fp = fopen(checkpoint_path, "r");
+    if(!fp) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "Checkpoint not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        return;
+    }
+
+    char content[MAX_BUFFER_SIZE] = "";
+    size_t bytes_read = fread(content, 1, MAX_BUFFER_SIZE - 1, fp);
+    content[bytes_read] = '\0';
+    fclose(fp);
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    strncpy(response.data, content, MAX_BUFFER_SIZE - 1);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    log_message("SS", "Checkpoint viewed: %s for %s", checkpoint_tag, msg->filename);
+}
+
+void handle_revert(int client_sock, Message *msg) {
+    char filepath[MAX_PATH_LENGTH];
+    Message response;
+
+    // Parse folder path and checkpoint tag from msg->data
+    // Format: "FOLDER|folder_path|TAG|checkpoint_tag" or "FOLDER||TAG|checkpoint_tag"
+    char folder_path[MAX_PATH_LENGTH] = "";
+    char checkpoint_tag[MAX_FILENAME];
+    
+    if(strncmp(msg->data, "FOLDER|", 7) == 0) {
+        // New format with folder path
+        char *folder_start = msg->data + 7;
+        char *folder_end = strstr(folder_start, "|TAG|");
+        if(folder_end) {
+            int folder_len = folder_end - folder_start;
+            if(folder_len > 0) {
+                strncpy(folder_path, folder_start, folder_len);
+                folder_path[folder_len] = '\0';
+            }
+            strcpy(checkpoint_tag, folder_end + 5);
+        } else {
+            // Fallback: try to parse as just checkpoint tag
+            strncpy(checkpoint_tag, msg->data, MAX_FILENAME - 1);
+            checkpoint_tag[MAX_FILENAME - 1] = '\0';
+        }
+    } else {
+        // Backward compatible: just checkpoint tag
+        strncpy(checkpoint_tag, msg->data, MAX_FILENAME - 1);
+        checkpoint_tag[MAX_FILENAME - 1] = '\0';
+    }
+
+    // Get file path with folder if present
+    if(folder_path[0] != '\0') {
+        get_file_path_with_folder(msg->filename, folder_path, filepath);
+    } else {
+        get_file_path(msg->filename, filepath);
+    }
+
+    // Build checkpoint path
+    char checkpoint_path[MAX_PATH_LENGTH];
+    sprintf(checkpoint_path, "%s/%s/%s/%s", STORAGE_DIR, CHECKPOINT_DIR, msg->filename, checkpoint_tag);
+
+    FILE *fp = fopen(checkpoint_path, "r");
+    if(!fp) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "Checkpoint not found");
+        send(client_sock, &response, sizeof(Message), 0);
+        return;
+    }
+
+    // Read checkpoint content
+    char content[MAX_BUFFER_SIZE] = "";
+    size_t bytes_read = fread(content, 1, MAX_BUFFER_SIZE - 1, fp);
+    content[bytes_read] = '\0';
+    fclose(fp);
+
+    // Save current file for undo
+    char undo_path[MAX_PATH_LENGTH];
+    sprintf(undo_path, "%s%s", filepath, UNDO_SUFFIX);
+    fp = fopen(filepath, "r");
+    if(fp) {
+        char current_content[MAX_BUFFER_SIZE] = "";
+        fread(current_content, 1, MAX_BUFFER_SIZE - 1, fp);
+        fclose(fp);
+        fp = fopen(undo_path, "w");
+        if(fp) {
+            fwrite(current_content, 1, strlen(current_content), fp);
+            fclose(fp);
+        }
+    }
+
+    // Restore file from checkpoint
+    fp = fopen(filepath, "w");
+    if(fp) {
+        fwrite(content, 1, strlen(content), fp);
+        fclose(fp);
+
+        response.operation = OP_ACK;
+        response.error_code = ERR_SUCCESS;
+        strcpy(response.data, "Revert Successful!");
+        log_message("SS", "File reverted: %s to checkpoint %s", msg->filename, checkpoint_tag);
+    } else {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to revert file");
+    }
+
+    send(client_sock, &response, sizeof(Message), 0);
+}
+
+void handle_create_folder(int client_sock, Message *msg) {
+    Message response;
+    
+    // Parse folder path from msg->data
+    char folder_path[MAX_PATH_LENGTH];
+    strncpy(folder_path, msg->data, MAX_PATH_LENGTH - 1);
+    folder_path[MAX_PATH_LENGTH - 1] = '\0';
+
+    // Create folder directory structure
+    char folder_full_path[MAX_PATH_LENGTH];
+    sprintf(folder_full_path, "%s/%s", STORAGE_DIR, folder_path);
+    
+    // Create all parent directories if needed
+    char *path = folder_full_path;
+    char *slash = strchr(path + strlen(STORAGE_DIR) + 1, '/');
+    while(slash) {
+        *slash = '\0';
+        mkdir(path, 0777);
+        *slash = '/';
+        slash = strchr(slash + 1, '/');
+    }
+    mkdir(folder_full_path, 0777);
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    sprintf(response.data, "Folder '%s' created successfully!", folder_path);
+    send(client_sock, &response, sizeof(Message), 0);
+
+    log_message("SS", "Folder created: %s", folder_path);
+}
+
+void handle_move_file(int client_sock, Message *msg) {
+    Message response;
+    
+    // Parse old and new folder paths from msg->data
+    // Format: "OLD_FOLDER|old_path|NEW_FOLDER|new_path" or just "new_path" (backward compat)
+    char old_folder_path[MAX_PATH_LENGTH] = "";
+    char target_folder[MAX_PATH_LENGTH] = "";
+    
+    log_message("SS", "handle_move_file: filename=%s, data='%s'", msg->filename, msg->data);
+    
+    if(strncmp(msg->data, "OLD_FOLDER|", 11) == 0) {
+        // Parse structured format
+        char *old_start = msg->data + 11;
+        char *old_end = strstr(old_start, "|NEW_FOLDER|");
+        if(old_end) {
+            int old_len = old_end - old_start;
+            if(old_len > 0) {
+                strncpy(old_folder_path, old_start, old_len);
+                old_folder_path[old_len] = '\0';
+            }
+            char *new_start = old_end + 12;
+            strncpy(target_folder, new_start, MAX_PATH_LENGTH - 1);
+            target_folder[MAX_PATH_LENGTH - 1] = '\0';
+        }
+    } else {
+        // Backward compatible - assume old path is root, new path is in msg->data
+        strncpy(target_folder, msg->data, MAX_PATH_LENGTH - 1);
+        target_folder[MAX_PATH_LENGTH - 1] = '\0';
+    }
+
+    // Get current file path using old folder path
+    char old_path[MAX_PATH_LENGTH];
+    if(old_folder_path[0] != '\0') {
+        get_file_path_with_folder(msg->filename, old_folder_path, old_path);
+    } else {
+        get_file_path(msg->filename, old_path);
+    }
+
+    // Get new file path
+    char new_path[MAX_PATH_LENGTH];
+    if(target_folder[0] != '\0') {
+        get_file_path_with_folder(msg->filename, target_folder, new_path);
+    } else {
+        get_file_path(msg->filename, new_path);
+    }
+
+    log_message("SS", "handle_move_file: old_folder='%s', target_folder='%s', old_path='%s', new_path='%s'",
+                old_folder_path, target_folder, old_path, new_path);
+
+    // Check if source file exists
+    FILE *test_fp = fopen(old_path, "r");
+    if(!test_fp) {
+        log_message("SS", "handle_move_file: Source file does not exist: %s (errno: %d)", old_path, errno);
+        response.operation = OP_ERROR;
+        response.error_code = ERR_FILE_NOT_FOUND;
+        sprintf(response.data, "Source file not found: %s", old_path);
+        send(client_sock, &response, sizeof(Message), 0);
+        return;
+    }
+    fclose(test_fp);
+
+    // Create target folder if needed
+    if(target_folder[0] != '\0') {
+        char folder_full_path[MAX_PATH_LENGTH];
+        sprintf(folder_full_path, "%s/%s", STORAGE_DIR, target_folder);
+        mkdir(folder_full_path, 0777);
+    }
+
+    // Move file using rename
+    if(rename(old_path, new_path) == 0) {
+        response.operation = OP_ACK;
+        response.error_code = ERR_SUCCESS;
+        sprintf(response.data, "File '%s' moved to folder '%s' successfully!", msg->filename, target_folder);
+        log_message("SS", "File moved: %s from %s to %s", msg->filename, old_path, new_path);
+    } else {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        sprintf(response.data, "Failed to move file: %s", strerror(errno));
+        log_message("SS", "File move failed: %s -> %s (errno: %d - %s)", old_path, new_path, errno, strerror(errno));
+    }
+
+    send(client_sock, &response, sizeof(Message), 0);
+}
+
+void handle_sync_file(int client_sock, Message *msg) {
+    Message response;
+    
+    // Parse folder path and content from msg->data
+    // Format: "FOLDER|folder_path|CONTENT|file_content" or just file_content
+    char folder_path[MAX_PATH_LENGTH] = "";
+    char *file_content = msg->data;
+    
+    if(strncmp(msg->data, "FOLDER|", 7) == 0) {
+        char *folder_start = msg->data + 7;
+        char *folder_end = strstr(folder_start, "|CONTENT|");
+        if(folder_end) {
+            int folder_len = folder_end - folder_start;
+            if(folder_len > 0) {
+                strncpy(folder_path, folder_start, folder_len);
+                folder_path[folder_len] = '\0';
+            }
+            file_content = folder_end + 9;
+        }
+    }
+
+    char filepath[MAX_PATH_LENGTH];
+    if(folder_path[0] != '\0') {
+        get_file_path_with_folder(msg->filename, folder_path, filepath);
+    } else {
+        get_file_path(msg->filename, filepath);
+    }
+
+    // Write file content
+    FILE *fp = fopen(filepath, "w");
+    if(fp) {
+        fwrite(file_content, 1, strlen(file_content), fp);
+        fclose(fp);
+
+        response.operation = OP_ACK;
+        response.error_code = ERR_SUCCESS;
+        strcpy(response.data, "File synced successfully");
+        log_message("SS", "File synced: %s", msg->filename);
+    } else {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to sync file");
+    }
+
+    send(client_sock, &response, sizeof(Message), 0);
+}
+
+void handle_get_file_list(int client_sock, Message *msg) {
+    Message response;
+    char result[MAX_BUFFER_SIZE] = "";
+    int count = 0;
+
+    // List all files in storage directory
+    DIR *dir = opendir(STORAGE_DIR);
+    if(dir) {
+        struct dirent *entry;
+        while((entry = readdir(dir)) != NULL && count < 100) {
+            if(entry->d_name[0] != '.' && strcmp(entry->d_name, CHECKPOINT_DIR) != 0) {
+                char filepath[MAX_PATH_LENGTH];
+                sprintf(filepath, "%s/%s", STORAGE_DIR, entry->d_name);
+                struct stat st;
+                if(stat(filepath, &st) == 0 && S_ISREG(st.st_mode)) {
+                    if(count > 0) strcat(result, "\n");
+                    strcat(result, entry->d_name);
+                    count++;
+                }
+            }
+        }
+        closedir(dir);
+    }
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    strcpy(response.data, result);
+    send(client_sock, &response, sizeof(Message), 0);
+}
+
+// Background thread to send heartbeats to NM
+void* send_heartbeat(void *arg) {
+    while(1) {
+        sleep(5); // Send heartbeat every 5 seconds
+
+        int nm_sock = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in nm_addr;
+        nm_addr.sin_family = AF_INET;
+        nm_addr.sin_port = htons(ss.nm_port);
+        inet_pton(AF_INET, ss.nm_ip, &nm_addr.sin_addr);
+
+        if(connect(nm_sock, (struct sockaddr*)&nm_addr, sizeof(nm_addr)) == 0) {
+            Message heartbeat_msg;
+            heartbeat_msg.operation = OP_HEARTBEAT;
+            strcpy(heartbeat_msg.username, "SS");
+            send(nm_sock, &heartbeat_msg, sizeof(Message), 0);
+            
+            Message response;
+            recv(nm_sock, &response, sizeof(Message), 0);
+            close(nm_sock);
+        }
+    }
+    return NULL;
+}
+
+void handle_get_editors(int client_sock, Message *msg) {
+    Message response;
+    char result[MAX_BUFFER_SIZE] = "";
+    int found = 0;
+
+    pthread_mutex_lock(&ss.global_lock);
+    for(int i = 0; i < ss.lock_count; i++) {
+        if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+           ss.sentence_locks[i].client_sock != -1 &&
+           ss.sentence_locks[i].editor_username[0] != '\0') {
+            char line[256];
+            sprintf(line, "--> Sentence %d: %s\n", 
+                    ss.sentence_locks[i].sentence_num, ss.sentence_locks[i].editor_username);
+            strcat(result, line);
+            found = 1;
+        }
+    }
+    pthread_mutex_unlock(&ss.global_lock);
+
+    if(!found) {
+        strcpy(result, "--> No active editors for this file\n");
+    }
+
+    response.operation = OP_ACK;
+    response.error_code = ERR_SUCCESS;
+    strcpy(response.data, result);
+    send(client_sock, &response, sizeof(Message), 0);
+}
+
 void* handle_connection(void *arg) {
     int client_sock = *(int*)arg;
     free(arg);
@@ -1200,6 +1725,30 @@ void* handle_connection(void *arg) {
                 break;
             case OP_EXEC:
                 handle_exec_request(client_sock, &msg);
+                break;
+            case OP_CHECKPOINT:
+                handle_checkpoint(client_sock, &msg);
+                break;
+            case OP_VIEWCHECKPOINT:
+                handle_view_checkpoint(client_sock, &msg);
+                break;
+            case OP_REVERT:
+                handle_revert(client_sock, &msg);
+                break;
+            case OP_CREATEFOLDER:
+                handle_create_folder(client_sock, &msg);
+                break;
+            case OP_MOVE:
+                handle_move_file(client_sock, &msg);
+                break;
+            case OP_SYNC_FILE:
+                handle_sync_file(client_sock, &msg);
+                break;
+            case OP_GET_FILE_LIST:
+                handle_get_file_list(client_sock, &msg);
+                break;
+            case OP_GET_EDITORS:
+                handle_get_editors(client_sock, &msg);
                 break;
             case OP_INFO:
                 // Check if this is a size request or word count request

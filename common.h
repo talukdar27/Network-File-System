@@ -26,6 +26,8 @@
 #define MAX_SENTENCE_LENGTH 2048
 #define MAX_WORD_LENGTH 128
 #define MAX_ACCESS_LIST 50
+#define MAX_REQUESTS 200
+#define MAX_CHECKPOINTS 50
 
 // Logging constants
 #define LOG_DIR "logs"
@@ -61,6 +63,21 @@
 #define OP_REGISTER_CLIENT 14
 #define OP_ACK 15
 #define OP_ERROR 16
+#define OP_REQUEST_ACCESS 17
+#define OP_LIST_REQUESTS 18
+#define OP_APPROVE_REQUEST 19
+#define OP_REJECT_REQUEST 20
+#define OP_CHECKPOINT 21
+#define OP_VIEWCHECKPOINT 22
+#define OP_REVERT 23
+#define OP_LISTCHECKPOINTS 24
+#define OP_CREATEFOLDER 25
+#define OP_MOVE 26
+#define OP_VIEWFOLDER 27
+#define OP_HEARTBEAT 28
+#define OP_SYNC_FILE 29
+#define OP_GET_FILE_LIST 30
+#define OP_GET_EDITORS 31
 
 // Access permissions
 #define ACCESS_NONE 0
@@ -73,6 +90,13 @@ typedef struct {
 } AccessEntry;
 
 typedef struct {
+    char tag[MAX_FILENAME];
+    time_t created;
+    char created_by[MAX_USERNAME];
+    long size;
+} CheckpointMetadata;
+
+typedef struct {
     char filename[MAX_FILENAME];
     char owner[MAX_USERNAME];
     time_t created;
@@ -83,6 +107,10 @@ typedef struct {
     AccessEntry access_list[MAX_ACCESS_LIST];
     int access_count;
     int ss_index; // Storage server index
+    int replica_ss_index; // Replica storage server index (-1 if no replica)
+    CheckpointMetadata checkpoints[MAX_CHECKPOINTS];
+    int checkpoint_count;
+    char folder_path[MAX_PATH_LENGTH]; // Empty string means root level
 } FileMetadata;
 
 typedef struct {
@@ -103,6 +131,7 @@ typedef struct {
     char accessible_paths[MAX_FILES][MAX_PATH_LENGTH];
     int num_paths;
     int is_active;
+    time_t last_heartbeat; // Last heartbeat timestamp
 } StorageServerInfo;
 
 typedef struct {
@@ -111,6 +140,20 @@ typedef struct {
     char username[MAX_USERNAME];
     int is_active;
 } ClientInfo;
+
+typedef struct {
+    char filename[MAX_FILENAME];
+    char requester[MAX_USERNAME];
+    int requested_permission; // ACCESS_READ or ACCESS_WRITE
+    time_t requested_at;
+    int status; // 0=pending, 1=approved, 2=rejected
+} AccessRequest;
+
+typedef struct {
+    char folder_path[MAX_PATH_LENGTH];
+    char owner[MAX_USERNAME];
+    time_t created;
+} FolderMetadata;
 
 // Logging functions
 void log_message(const char *component, const char *format, ...);
