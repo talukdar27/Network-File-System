@@ -49,17 +49,25 @@ The system consists of three main components:
 
 ### Implemented Operations
 
-- ✅ View files (with flags: `-a` for all files, `-l` for detailed view)
-- ✅ Create files
+**Core Operations:**
+- ✅ View files (with flags: `-a` for all files including folders, `-l` for detailed view, `-al` for all files with details)
+- ✅ Create files (supports hierarchical paths like `folder/file.txt`)
 - ✅ Read files
 - ✅ Write to files (word-level updates with sentence locking)
 - ✅ Delete files (owner only)
 - ✅ Get file information (metadata, access rights, timestamps)
-- ✅ Stream file content word-by-word
+- ✅ Stream file content word-by-word (with error handling for mid-stream disconnections)
 - ✅ Undo last change
 - ✅ List all users
 - ✅ Manage access control (add/remove read/write permissions)
 - ✅ Execute files as shell commands
+
+**Bonus Features:**
+- ✅ Hierarchical folder structure (CREATEFOLDER, MOVE, VIEWFOLDER)
+- ✅ Checkpoints (CHECKPOINT, VIEWCHECKPOINT, REVERT, LISTCHECKPOINTS)
+- ✅ Access request system (REQUESTACCESS, LISTREQUESTS, APPROVEREQUEST, REJECTREQUEST)
+- ✅ Fault tolerance (replication, failure detection via heartbeat, SS recovery)
+- ✅ Collaborative editing indicators (GETEDITORS)
 
 ## Building
 
@@ -89,8 +97,13 @@ make
 - `name_server`: Name Server executable
 - `storage_server`: Storage Server executable
 - `client`: Client executable
+
+**Runtime Files (created automatically, not in repository):**
 - `nm_metadata.dat`: Metadata file (created at runtime)
+- `nm_clients.dat`: Client registry (created at runtime)
+- `nm_requests.dat`: Access requests (created at runtime)
 - `storage/`: Directory for file storage (created at runtime)
+- `logs/`: Directory for log files (created at runtime)
 
 ## Running the System
 
@@ -148,20 +161,23 @@ Multiple clients can run simultaneously with different usernames.
 VIEW
 ```
 
-**View all files (including those without access):**
+**View all files (including those without access and files in folders):**
 ```
 VIEW -a
 ```
+Shows all files in the system, including files in folders (e.g., `folder/file.txt`).
 
 **View with details (word count, character count, timestamps, owner):**
 ```
 VIEW -l
 ```
+Shows root-level files with detailed information in a table format.
 
 **Combine flags:**
 ```
-VIEW -al    # All files with details
+VIEW -al    # All files with details including folder files
 ```
+Shows all files (including folder files) with detailed information. Folder files display as `folder/filename` in the filename column.
 
 ### File Operations
 
@@ -236,7 +252,7 @@ Write Successful!
 ```
 STREAM <filename>
 ```
-Words are displayed with a 0.1 second delay between each word, simulating a streaming effect.
+Words are displayed with a 0.1 second delay between each word, simulating a streaming effect. If the storage server disconnects during streaming, an appropriate error message is displayed.
 
 ### Undo
 
@@ -306,6 +322,99 @@ ls -la
 echo Done
 ```
 And display the output.
+
+### Hierarchical Folder Structure (Bonus Feature)
+
+**Create a folder:**
+```
+CREATEFOLDER <foldername>
+```
+Example: `CREATEFOLDER projects` or `CREATEFOLDER projects/subfolder` for nested folders.
+
+**Move file to folder:**
+```
+MOVE <filename> <foldername>
+```
+Example: `MOVE report.txt projects` moves `report.txt` to the `projects` folder.
+
+**View files in folder:**
+```
+VIEWFOLDER <foldername>
+```
+Lists all files directly within the specified folder (not nested subfolders).
+
+**Note**: Files in folders can be accessed using path notation: `folder/file.txt` or `folder/subfolder/file.txt`.
+
+### Checkpoints (Bonus Feature)
+
+**Create a checkpoint:**
+```
+CHECKPOINT <filename> <checkpoint_tag>
+```
+Saves the current state of the file with a tag for later reference.
+
+**View checkpoint content:**
+```
+VIEWCHECKPOINT <filename> <checkpoint_tag>
+```
+Displays the content of a specific checkpoint.
+
+**Revert to checkpoint:**
+```
+REVERT <filename> <checkpoint_tag>
+```
+Restores the file to the state saved in the specified checkpoint.
+
+**List all checkpoints:**
+```
+LISTCHECKPOINTS <filename>
+```
+Shows all available checkpoints for a file with their tags and creation times.
+
+### Access Request System (Bonus Feature)
+
+**Request access to a file:**
+```
+REQUESTACCESS -R <filename>    # Request read access
+REQUESTACCESS -W <filename>    # Request write access
+```
+
+**List pending requests (file owners only):**
+```
+LISTREQUESTS
+```
+Shows all pending access requests for files you own.
+
+**Approve a request:**
+```
+APPROVEREQUEST <filename> <username>
+```
+Grants the requested access level to the user.
+
+**Reject a request:**
+```
+REJECTREQUEST <filename> <username>
+```
+Denies the access request.
+
+### Fault Tolerance (Bonus Feature)
+
+The system includes comprehensive fault tolerance:
+
+- **Replication**: Files are automatically replicated across multiple Storage Servers
+- **Failure Detection**: Name Server detects Storage Server failures via heartbeat mechanism (15-second timeout)
+- **Automatic Failover**: System automatically uses replica Storage Servers when primary is down
+- **Recovery**: When Storage Servers reconnect, they synchronize with the current system state
+
+**Note**: The system continues to function normally even when Storage Servers fail, automatically redirecting operations to available replicas.
+
+### Collaborative Editing Indicators (Bonus Feature)
+
+**View active editors:**
+```
+GETEDITORS <filename>
+```
+Shows which users are currently editing which sentences in a file. Helps coordinate concurrent editing.
 
 ### Utility Commands
 
@@ -382,12 +491,15 @@ The Name Server implements a **Trie data structure** for file lookup:
 
 **Name Server:**
 - File metadata stored in `nm_metadata.dat`
-- Includes: filename, owner, timestamps, access lists, storage server mapping
+- Client registry stored in `nm_clients.dat`
+- Access requests stored in `nm_requests.dat`
+- Includes: filename, owner, timestamps, access lists, storage server mapping, folder paths, checkpoint metadata
 - Metadata is saved after every modification operation
 
 **Storage Server:**
-- Files stored in `storage/` directory
+- Files stored in `storage/` directory (or `storage/folder/` for folder files)
 - Undo information stored in `.undo` files
+- Checkpoints stored in `storage/checkpoints/<filename>/<tag>` directories
 - Files persist across server restarts
 
 ### Error Handling
@@ -415,7 +527,11 @@ All components log operations with:
 - Usernames
 - Request/response status
 
-Logs are currently displayed in the terminal. Each log entry includes:
+**Log Files:**
+- Name Server logs: `logs/nm.log`
+- Storage Server logs: `logs/ss.log`
+
+Logs are written to files and also displayed in the terminal. Each log entry includes:
 ```
 [YYYY-MM-DD HH:MM:SS][COMPONENT] Message details
 ```
@@ -445,46 +561,70 @@ The test suite covers:
 
 ### ✅ Completed Features
 
-All core requirements (150 marks) are implemented:
-- [x] View files with flags
-- [x] Read files
-- [x] Create files
+**Core Requirements (150/150 marks) - COMPLETE:**
+- [x] View files with flags (`-a`, `-l`, `-al`) - including folder files
+- [x] Read files (supports hierarchical paths)
+- [x] Create files (supports hierarchical paths)
 - [x] Write to files (word-level, sentence locking)
 - [x] Undo changes
 - [x] File information
 - [x] Delete files
-- [x] Stream content
+- [x] Stream content (with error handling)
 - [x] List users
-- [x] Access control
+- [x] Access control (ADDACCESS, REMACCESS)
 - [x] Execute files
 
-All system requirements (40 marks) are implemented:
-- [x] Data persistence
+**System Requirements (40/40 marks) - COMPLETE:**
+- [x] Data persistence (metadata, client registry, access requests)
 - [x] Access control enforcement
-- [x] Logging (terminal output)
-- [x] Error handling
-- [x] Efficient search (Trie + caching)
+- [x] Logging (file-based logging to `logs/nm.log` and `logs/ss.log`)
+- [x] Error handling (comprehensive error codes)
+- [x] Efficient search (Trie + LRU caching, O(m) complexity)
 
-All specifications (10 marks) are implemented:
-- [x] Proper initialization
+**Specifications (10/10 marks) - COMPLETE:**
+- [x] Proper initialization (NM, SS, Client)
 - [x] Name Server functionality
 - [x] Storage Server functionality
 - [x] Client functionality
+- [x] Graceful handling of SS disconnections/reconnections
 
-### ⚠️ Known Limitations / Future Work
+**Bonus Features (50/50 marks) - COMPLETE:**
+- [x] Hierarchical folder structure (CREATEFOLDER, MOVE, VIEWFOLDER)
+- [x] Checkpoints (CHECKPOINT, VIEWCHECKPOINT, REVERT, LISTCHECKPOINTS)
+- [x] Access request system (REQUESTACCESS, LISTREQUESTS, APPROVEREQUEST, REJECTREQUEST)
+- [x] Fault tolerance (replication, failure detection via heartbeat, SS recovery)
+- [x] Unique innovation: Collaborative editing indicators (GETEDITORS)
 
-1. **File-based Logging**: Currently logs are printed to terminal. File-based logging to `logs/` directory can be added for better persistence.
+### Implementation Highlights
 
-2. **Bonus Features** (Optional - 50 marks):
-   - [ ] Hierarchical folder structure (CREATEFOLDER, MOVE, VIEWFOLDER)
-   - [ ] Checkpoints (CHECKPOINT, VIEWCHECKPOINT, REVERT, LISTCHECKPOINTS)
-   - [ ] Access request system (users can request access, owners approve/reject)
-   - [ ] Fault tolerance (replication, failure detection, SS recovery)
-   - [ ] Unique innovation features
+**Fault Tolerance:**
+- Asynchronous file replication across Storage Servers
+- Heartbeat-based failure detection (5-second intervals, 15-second timeout)
+- Automatic failover to replica Storage Servers
+- Seamless recovery when Storage Servers reconnect
 
-3. **Single Undo Level**: Only one level of undo is supported (as per specification).
+**Hierarchical Folders:**
+- Support for nested folder structures (e.g., `projects/subfolder/file.txt`)
+- Files can be moved between folders
+- VIEW command properly handles folder files with `-a` flag
 
-4. **No Name Server Failover**: Name Server failure is out of scope (system must be restarted).
+**Checkpoints:**
+- Persistent checkpoint storage
+- Multiple checkpoints per file
+- Easy revert to any checkpoint
+
+**Access Requests:**
+- Users can request access to files they don't own
+- Owners can view and manage pending requests
+- Persistent request storage
+
+### Known Limitations
+
+1. **Single Undo Level**: Only one level of undo is supported (as per specification).
+
+2. **No Name Server Failover**: Name Server failure is out of scope (system must be restarted).
+
+3. **Sentence Delimiters**: Every period, exclamation mark, or question mark creates a sentence boundary, even in the middle of words (e.g., "e.g." creates two sentences). This is by design per specification.
 
 ## Troubleshooting
 
@@ -508,10 +648,16 @@ All specifications (10 marks) are implemented:
 - Wait for them to finish (or timeout after 30 seconds)
 - Lock is released when client disconnects
 
-**"Connection lost"**
+**"Connection lost" or "Storage server disconnected during streaming"**
 - Server may have crashed or network issue occurred
-- Check server logs for errors
+- Check server logs in `logs/nm.log` and `logs/ss.log` for errors
+- System will automatically use replica Storage Server if available
 - Restart servers if necessary
+
+**"File not found" when using folder paths**
+- Ensure folder path is correct (e.g., `projects/file.txt` not `projects\file.txt`)
+- Use `VIEWFOLDER` to list files in a folder
+- Check that file exists using `VIEW -a` to see all files including folder files
 
 ## License
 

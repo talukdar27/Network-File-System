@@ -1,0 +1,42 @@
+# Build artifacts
+*.o
+client
+name_server
+storage_server
+
+# Runtime data files
+*.dat
+nm_metadata.dat
+nm_clients.dat
+nm_requests.dat
+
+# Log files
+*.log
+logs/
+logs/*.log
+
+# Storage directories (runtime file storage)
+storage/
+storage_*/
+storage_*/*/
+
+# Test artifacts
+tests/report.html
+tests/test_client_wrapper
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary documentation (if any)
+CORRECTED_TEST_CASE*.md
+FAULT_TOLERANCE_TEST_*.md
+UNNECESSARY_FILES.md
+
