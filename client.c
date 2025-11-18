@@ -210,9 +210,11 @@ void cmd_view(char *args) {
     strcpy(msg.username, client.username);
     msg.flags = 0;
 
-    // Parse flags
+    // Parse flags - handle both separate (-a -l) and combined (-al) formats
+    // Check for -a flag (can be standalone or part of -al)
     if(strstr(args, "-a")) msg.flags |= 1;
-    if(strstr(args, "-l")) msg.flags |= 2;
+    // Check for -l flag (can be standalone, part of -al, or part of -la)
+    if(strstr(args, "-l") || strstr(args, "-al") || strstr(args, "-la")) msg.flags |= 2;
 
     send(sock, &msg, sizeof(Message), 0);
 
@@ -656,7 +658,7 @@ void cmd_stream(char *filename) {
         int bytes = recv(ss_sock, &response, sizeof(Message), 0);
 
         if(bytes <= 0) {
-            printf("\nError: Connection lost to Storage Server\n");
+            printf("\n❌ Error: Storage server disconnected during streaming\n");
             break;
         }
 

@@ -686,8 +686,10 @@ void handle_view(int client_sock, Message *msg) {
         }
     }
 
+    // First pass: Show root-level files (BACKWARDS COMPATIBLE - preserves existing behavior)
     for(int i = 0; i < nm.file_count; i++) {
         // Only show root-level files (files with empty folder_path)
+        // BACKWARDS COMPATIBILITY: This logic unchanged - VIEW without -a works exactly as before
         if(nm.files[i].folder_path[0] != '\0') {
             continue; // Skip files in folders
         }
@@ -738,6 +740,87 @@ void handle_view(int client_sock, Message *msg) {
                 strcat(result, line);
             } else {
                 strcat(result, "--> ");
+                strcat(result, nm.files[i].filename);
+                strcat(result, "\n");
+            }
+        }
+    }
+
+    // Second pass: Add folder files when -a flag is present (NEW FUNCTIONALITY)
+    // BACKWARDS COMPATIBILITY: This only runs when show_all is true, so existing behavior unchanged
+    if(show_all) {
+        for(int i = 0; i < nm.file_count; i++) {
+            // Skip root files (already shown in first pass)
+            if(nm.files[i].folder_path[0] == '\0') {
+                continue;
+            }
+            
+            // VIEW -a shows ALL files on system, including those without access
+            // (consistent with root file behavior where show_all bypasses access check)
+
+            if(show_details) {
+                char time_str[32];
+                time_t access_time = nm.files[i].last_accessed;
+                if(access_time == 0) access_time = nm.files[i].created;
+                struct tm *tm_info = localtime(&access_time);
+                strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M", tm_info);
+
+                long word_count = 0;
+                if(nm.files[i].size > 0) {
+                    int ss_idx = nm.files[i].ss_index;
+                    // Use replica if primary is down
+                    if(!nm.storage_servers[ss_idx].is_active && 
+                       nm.files[i].replica_ss_index >= 0 &&
+                       nm.files[i].replica_ss_index < nm.ss_count &&
+                       nm.storage_servers[nm.files[i].replica_ss_index].is_active) {
+                        ss_idx = nm.files[i].replica_ss_index;
+                    }
+                    
+                    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                    struct sockaddr_in ss_addr;
+                    ss_addr.sin_family = AF_INET;
+                    ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
+                    inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+
+                    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+                        Message count_msg;
+                        count_msg.operation = OP_INFO;
+                        strcpy(count_msg.filename, nm.files[i].filename);
+                        strcpy(count_msg.data, "GET_WORD_COUNT");
+                        // Include folder path in data for SS to locate file
+                        if(nm.files[i].folder_path[0] != '\0') {
+                            strcat(count_msg.data, " ");
+                            strncat(count_msg.data, nm.files[i].folder_path, MAX_BUFFER_SIZE - strlen(count_msg.data) - 1);
+                        }
+
+                        send(ss_sock, &count_msg, sizeof(Message), 0);
+                        Message count_response;
+                        recv(ss_sock, &count_response, sizeof(Message), 0);
+
+                        if(count_response.error_code == ERR_SUCCESS) {
+                            sscanf(count_response.data, "%ld", &word_count);
+                        }
+                        close(ss_sock);
+                    }
+                }
+
+                // Display folder file with folder path in filename column
+                char display_name[MAX_FILENAME + MAX_PATH_LENGTH];
+                sprintf(display_name, "%s/%s", nm.files[i].folder_path, nm.files[i].filename);
+                
+                char line[512];
+                sprintf(line, "| %-24s | %5ld | %5ld | %16s | %5s |\n",
+                        display_name,
+                        word_count,
+                        nm.files[i].size,
+                        time_str,
+                        nm.files[i].owner);
+                strcat(result, line);
+            } else {
+                // Simple view: show folder path/filename
+                strcat(result, "--> ");
+                strcat(result, nm.files[i].folder_path);
+                strcat(result, "/");
                 strcat(result, nm.files[i].filename);
                 strcat(result, "\n");
             }
