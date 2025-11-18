@@ -394,3 +394,204 @@
 [2025-11-18 22:13:55][SS] Received operation 2 for file mouse.txt (socket 6)
 [2025-11-18 22:13:55][SS] File read: mouse.txt
 [2025-11-18 22:13:55][SS] Client disconnected (socket 6)
+[2025-11-18 22:23:23][SS] Storage Server initialized (NM:9001, Client:9002)
+[2025-11-18 22:23:23][SS] NM listener started on port 9001
+[2025-11-18 22:23:24][SS] Registered with Name Server successfully
+[2025-11-18 22:23:24][SS] Scanning storage directory for existing files...
+[2025-11-18 22:23:24][SS] Reported 0 existing files to Name Server
+[2025-11-18 22:23:24][SS] Storage Server started successfully on port 9002
+[2025-11-18 22:23:58][SS] Client connected: 127.0.0.1:39584 (socket 5)
+[2025-11-18 22:23:58][SS] Received operation 3 for file mouse.txt (socket 5)
+[2025-11-18 22:23:58][SS] File created: mouse.txt
+[2025-11-18 22:23:58][SS] Client disconnected (socket 5)
+[2025-11-18 22:24:05][SS] Client connected: 127.0.0.1:60232 (socket 7)
+[2025-11-18 22:24:05][SS] Received operation 4 for file mouse.txt (socket 7)
+[2025-11-18 22:24:05][SS] Parsed sentence 0 into 0 words: ''
+[2025-11-18 22:24:05][SS] Write session started for mouse.txt sentence 0 (current word count: 0)
+[2025-11-18 22:24:15][SS] Updated word at index 1: 'Im just a mouse.' (total words: 2)
+[2025-11-18 22:24:23][SS] Received ETIRW command, finalizing write
+[2025-11-18 22:24:23][SS] Built sentence from 2 words: 'Im just a mouse.'
+[2025-11-18 22:24:23][SS] File written: mouse.txt (sentence 0, 2 words, 16 bytes, 1 total sentences)
+[2025-11-18 22:24:23][SS] Client disconnected (socket 7)
+[2025-11-18 22:24:31][SS] Client connected: 127.0.0.1:34642 (socket 5)
+[2025-11-18 22:24:31][SS] Received operation 6 for file mouse.txt (socket 5)
+[2025-11-18 22:24:31][SS] Client disconnected (socket 5)
+[2025-11-18 22:24:31][SS] Client connected: 127.0.0.1:34656 (socket 7)
+[2025-11-18 22:24:31][SS] Received operation 2 for file mouse.txt (socket 7)
+[2025-11-18 22:24:31][SS] File read: mouse.txt
+[2025-11-18 22:24:31][SS] Client disconnected (socket 7)
+[2025-11-18 22:24:37][SS] Client connected: 127.0.0.1:54480 (socket 5)
+[2025-11-18 22:24:37][SS] Received operation 4 for file mouse.txt (socket 5)
+[2025-11-18 22:24:37][SS] Parsed sentence 1 into 0 words: ''
+[2025-11-18 22:24:37][SS] Write session started for mouse.txt sentence 1 (current word count: 0)
+[2025-11-18 22:24:44][SS] Updated word at index 1: 'I dont like PNS' (total words: 2)
+[2025-11-18 22:24:49][SS] Received ETIRW command, finalizing write
+[2025-11-18 22:24:49][SS] Built sentence from 2 words: 'I dont like PNS'
+[2025-11-18 22:24:49][SS] File written: mouse.txt (sentence 1, 2 words, 31 bytes, 2 total sentences)
+[2025-11-18 22:24:49][SS] Client disconnected (socket 5)
+[2025-11-18 22:25:01][SS] Client connected: 127.0.0.1:40040 (socket 7)
+[2025-11-18 22:25:01][SS] Received operation 6 for file mouse.txt (socket 7)
+[2025-11-18 22:25:01][SS] Client disconnected (socket 7)
+[2025-11-18 22:25:01][SS] Client connected: 127.0.0.1:40044 (socket 5)
+[2025-11-18 22:25:01][SS] Received operation 2 for file mouse.txt (socket 5)
+[2025-11-18 22:25:01][SS] File read: mouse.txt
+[2025-11-18 22:25:01][SS] Client disconnected (socket 5)
+[2025-11-18 22:25:11][SS] Client connected: 127.0.0.1:42068 (socket 7)
+[2025-11-18 22:25:11][SS] Received operation 4 for file mouse.txt (socket 7)
+[2025-11-18 22:25:11][SS] Client disconnected (socket 7)
+[2025-11-18 22:25:21][SS] Client connected: 127.0.0.1:44850 (socket 5)
+[2025-11-18 22:25:21][SS] Received operation 4 for file mouse.txt (socket 5)
+[2025-11-18 22:25:21][SS] Lock timeout for mouse.txt sentence 1, releasing stale lock
+[2025-11-18 22:25:21][SS] Parsed sentence 1 into 4 words: 'I dont like PNS'
+[2025-11-18 22:25:21][SS] Write session started for mouse.txt sentence 1 (current word count: 4)
+[2025-11-18 22:25:27][SS] Updated word at index 3: 'T-T' (total words: 5)
+[2025-11-18 22:25:31][SS] Received ETIRW command, finalizing write
+[2025-11-18 22:25:31][SS] Built sentence from 5 words: 'I dont like T-T PNS'
+[2025-11-18 22:25:31][SS] File written: mouse.txt (sentence 1, 5 words, 35 bytes, 2 total sentences)
+[2025-11-18 22:25:31][SS] Client disconnected (socket 5)
+[2025-11-18 22:25:37][SS] Client connected: 127.0.0.1:37120 (socket 7)
+[2025-11-18 22:25:37][SS] Received operation 6 for file mouse.txt (socket 7)
+[2025-11-18 22:25:37][SS] Client disconnected (socket 7)
+[2025-11-18 22:25:37][SS] Client connected: 127.0.0.1:37136 (socket 5)
+[2025-11-18 22:25:37][SS] Received operation 2 for file mouse.txt (socket 5)
+[2025-11-18 22:25:37][SS] File read: mouse.txt
+[2025-11-18 22:25:37][SS] Client disconnected (socket 5)
+[2025-11-18 22:25:43][SS] Client connected: 127.0.0.1:37140 (socket 7)
+[2025-11-18 22:25:43][SS] Received operation 4 for file mouse.txt (socket 7)
+[2025-11-18 22:25:43][SS] Lock timeout for mouse.txt sentence 0, releasing stale lock
+[2025-11-18 22:25:43][SS] Parsed sentence 0 into 4 words: 'Im just a mouse.'
+[2025-11-18 22:25:43][SS] Write session started for mouse.txt sentence 0 (current word count: 4)
+[2025-11-18 22:25:59][SS] Updated word at index 3: 'deeply mistaken hollow lil gei-fwen' (total words: 9)
+[2025-11-18 22:26:07][SS] Updated word at index 6: 'pocket-sized' (total words: 10)
+[2025-11-18 22:26:16][SS] Received ETIRW command, finalizing write
+[2025-11-18 22:26:16][SS] Built sentence from 10 words: 'Im just a deeply mistaken hollow lil gei-fwen pocket-sized mouse.'
+[2025-11-18 22:26:16][SS] File written: mouse.txt (sentence 0, 10 words, 84 bytes, 2 total sentences)
+[2025-11-18 22:26:16][SS] Client disconnected (socket 7)
+[2025-11-18 22:26:21][SS] Client connected: 127.0.0.1:52746 (socket 5)
+[2025-11-18 22:26:21][SS] Received operation 6 for file mouse.txt (socket 5)
+[2025-11-18 22:26:21][SS] Client disconnected (socket 5)
+[2025-11-18 22:26:21][SS] Client connected: 127.0.0.1:52756 (socket 7)
+[2025-11-18 22:26:21][SS] Received operation 2 for file mouse.txt (socket 7)
+[2025-11-18 22:26:21][SS] File read: mouse.txt
+[2025-11-18 22:26:21][SS] Client disconnected (socket 7)
+[2025-11-18 22:26:31][SS] Client connected: 127.0.0.1:53366 (socket 5)
+[2025-11-18 22:26:31][SS] Received operation 4 for file mouse.txt (socket 5)
+[2025-11-18 22:26:31][SS] Lock timeout for mouse.txt sentence 1, releasing stale lock
+[2025-11-18 22:26:31][SS] Parsed sentence 1 into 5 words: 'I dont like T-T PNS'
+[2025-11-18 22:26:31][SS] Write session started for mouse.txt sentence 1 (current word count: 5)
+[2025-11-18 22:26:39][SS] Updated word at index 5: 'and AAD. aaaah' (total words: 6)
+[2025-11-18 22:26:45][SS] Updated word at index 0: 'But,' (total words: 7)
+[2025-11-18 22:26:50][SS] Received ETIRW command, finalizing write
+[2025-11-18 22:26:50][SS] Built sentence from 7 words: 'But, I dont like T-T PNS and AAD. aaaah'
+[2025-11-18 22:26:50][SS] Delimiter detected: splitting into 2 sentences
+[2025-11-18 22:26:50][SS]   Sentence 1: 'But, I dont like T-T PNS and AAD.'
+[2025-11-18 22:26:50][SS]   Sentence 2: 'aaaah'
+[2025-11-18 22:26:50][SS] Total sentences after split: 3
+[2025-11-18 22:26:50][SS] Updating lock for mouse.txt: sentence 2 -> 3 (split at 1)
+[2025-11-18 22:26:50][SS] File written: mouse.txt (sentence 1, 7 words, 103 bytes, 3 total sentences)
+[2025-11-18 22:26:50][SS] Client disconnected (socket 5)
+[2025-11-18 22:26:54][SS] Client connected: 127.0.0.1:57266 (socket 7)
+[2025-11-18 22:26:54][SS] Received operation 6 for file mouse.txt (socket 7)
+[2025-11-18 22:26:54][SS] Client disconnected (socket 7)
+[2025-11-18 22:26:54][SS] Client connected: 127.0.0.1:57274 (socket 5)
+[2025-11-18 22:26:54][SS] Received operation 2 for file mouse.txt (socket 5)
+[2025-11-18 22:26:54][SS] File read: mouse.txt
+[2025-11-18 22:26:54][SS] Client disconnected (socket 5)
+[2025-11-18 22:27:29][SS] Client connected: 127.0.0.1:49914 (socket 8)
+[2025-11-18 22:27:29][SS] Received operation 3 for file bash.txt (socket 8)
+[2025-11-18 22:27:29][SS] File created: bash.txt
+[2025-11-18 22:27:29][SS] Client disconnected (socket 8)
+[2025-11-18 22:27:47][SS] Client connected: 127.0.0.1:42658 (socket 7)
+[2025-11-18 22:27:47][SS] Received operation 6 for file bash.txt (socket 7)
+[2025-11-18 22:27:47][SS] Client disconnected (socket 7)
+[2025-11-18 22:27:47][SS] Client connected: 127.0.0.1:42674 (socket 8)
+[2025-11-18 22:27:47][SS] Received operation 2 for file bash.txt (socket 8)
+[2025-11-18 22:27:47][SS] File read: bash.txt
+[2025-11-18 22:27:47][SS] Client disconnected (socket 8)
+[2025-11-18 22:27:59][SS] Client connected: 127.0.0.1:55808 (socket 7)
+[2025-11-18 22:27:59][SS] Received operation 11 for file bash.txt (socket 7)
+[2025-11-18 22:27:59][SS] File sent for execution: bash.txt
+[2025-11-18 22:27:59][SS] Client disconnected (socket 7)
+[2025-11-18 22:28:14][SS] Client connected: 127.0.0.1:36874 (socket 8)
+[2025-11-18 22:28:14][SS] Received operation 6 for file mouse.txt (socket 8)
+[2025-11-18 22:28:14][SS] Client disconnected (socket 8)
+[2025-11-18 22:28:14][SS] Client connected: 127.0.0.1:36876 (socket 7)
+[2025-11-18 22:28:14][SS] Received operation 6 for file bash.txt (socket 7)
+[2025-11-18 22:28:14][SS] Client disconnected (socket 7)
+[2025-11-18 22:28:14][SS] Client connected: 127.0.0.1:36878 (socket 8)
+[2025-11-18 22:28:14][SS] Received operation 6 for file mouse.txt (socket 8)
+[2025-11-18 22:28:14][SS] Client disconnected (socket 8)
+[2025-11-18 22:28:14][SS] Client connected: 127.0.0.1:36886 (socket 7)
+[2025-11-18 22:28:14][SS] Received operation 6 for file bash.txt (socket 7)
+[2025-11-18 22:28:14][SS] Client disconnected (socket 7)
+[2025-11-18 22:50:30][SS] Storage Server initialized (NM:9001, Client:9002)
+[2025-11-18 22:50:30][SS] NM listener started on port 9001
+[2025-11-18 22:50:31][SS] Registered with Name Server successfully
+[2025-11-18 22:50:31][SS] Scanning storage directory for existing files...
+[2025-11-18 22:50:31][SS] Reported 0 existing files to Name Server
+[2025-11-18 22:50:31][SS] Storage Server started successfully on port 9002
+[2025-11-18 22:51:13][SS] Client connected: 127.0.0.1:53182 (socket 5)
+[2025-11-18 22:51:13][SS] Received operation 3 for file alice1.txt (socket 5)
+[2025-11-18 22:51:13][SS] File created: alice1.txt
+[2025-11-18 22:51:13][SS] Client disconnected (socket 5)
+[2025-11-18 22:51:19][SS] Client connected: 127.0.0.1:38436 (socket 7)
+[2025-11-18 22:51:19][SS] Received operation 6 for file alice1.txt (socket 7)
+[2025-11-18 22:51:19][SS] Client disconnected (socket 7)
+[2025-11-18 22:51:19][SS] Client connected: 127.0.0.1:38446 (socket 5)
+[2025-11-18 22:51:19][SS] Received operation 2 for file alice1.txt (socket 5)
+[2025-11-18 22:51:19][SS] File read: alice1.txt
+[2025-11-18 22:51:19][SS] Client disconnected (socket 5)
+[2025-11-18 22:51:30][SS] Client connected: 127.0.0.1:44416 (socket 7)
+[2025-11-18 22:51:30][SS] Received operation 4 for file alice1.txt (socket 7)
+[2025-11-18 22:51:30][SS] Parsed sentence 0 into 0 words: ''
+[2025-11-18 22:51:30][SS] Write session started for alice1.txt sentence 0 (current word count: 0)
+[2025-11-18 22:51:39][SS] Updated word at index 0: 'bobby' (total words: 1)
+[2025-11-18 22:51:41][SS] Updated word at index 1: 'go' (total words: 2)
+[2025-11-18 22:51:42][SS] Updated word at index 2: 'to' (total words: 3)
+[2025-11-18 22:51:44][SS] Updated word at index 3: 'hell' (total words: 4)
+[2025-11-18 22:51:49][SS] Received ETIRW command, finalizing write
+[2025-11-18 22:51:49][SS] Built sentence from 4 words: 'bobby go to hell'
+[2025-11-18 22:51:49][SS] File written: alice1.txt (sentence 0, 4 words, 16 bytes, 1 total sentences)
+[2025-11-18 22:51:49][SS] Client disconnected (socket 7)
+[2025-11-18 22:52:38][SS] Client connected: 127.0.0.1:51438 (socket 8)
+[2025-11-18 22:52:38][SS] Received operation 3 for file bobby.txt (socket 8)
+[2025-11-18 22:52:38][SS] File created: bobby.txt
+[2025-11-18 22:52:38][SS] Client disconnected (socket 8)
+[2025-11-18 22:52:44][SS] Client connected: 127.0.0.1:56078 (socket 5)
+[2025-11-18 22:52:44][SS] Received operation 4 for file bobby.txt (socket 5)
+[2025-11-18 22:52:44][SS] Parsed sentence 0 into 0 words: ''
+[2025-11-18 22:52:44][SS] Write session started for bobby.txt sentence 0 (current word count: 0)
+[2025-11-18 22:52:46][SS] Updated word at index 0: 'hello' (total words: 1)
+[2025-11-18 22:52:48][SS] Updated word at index 1: 'world' (total words: 2)
+[2025-11-18 22:52:50][SS] Updated word at index 2: 'genius' (total words: 3)
+[2025-11-18 22:52:52][SS] Received ETIRW command, finalizing write
+[2025-11-18 22:52:52][SS] Built sentence from 3 words: 'hello world genius'
+[2025-11-18 22:52:52][SS] File written: bobby.txt (sentence 0, 3 words, 18 bytes, 1 total sentences)
+[2025-11-18 22:52:52][SS] Client disconnected (socket 5)
+[2025-11-18 22:53:05][SS] Client connected: 127.0.0.1:54204 (socket 8)
+[2025-11-18 22:53:05][SS] Received operation 6 for file alice1.txt (socket 8)
+[2025-11-18 22:53:05][SS] Client disconnected (socket 8)
+[2025-11-18 22:53:05][SS] Client connected: 127.0.0.1:54210 (socket 5)
+[2025-11-18 22:53:05][SS] Received operation 6 for file bobby.txt (socket 5)
+[2025-11-18 22:53:05][SS] Client disconnected (socket 5)
+[2025-11-18 22:53:05][SS] Client connected: 127.0.0.1:54214 (socket 8)
+[2025-11-18 22:53:05][SS] Received operation 6 for file bobby.txt (socket 8)
+[2025-11-18 22:53:05][SS] Client disconnected (socket 8)
+[2025-11-18 22:53:11][SS] Client connected: 127.0.0.1:43634 (socket 5)
+[2025-11-18 22:53:11][SS] Received operation 6 for file alice1.txt (socket 5)
+[2025-11-18 22:53:11][SS] Client disconnected (socket 5)
+[2025-11-18 22:53:11][SS] Client connected: 127.0.0.1:43646 (socket 8)
+[2025-11-18 22:53:11][SS] Received operation 6 for file bobby.txt (socket 8)
+[2025-11-18 22:53:11][SS] Client disconnected (socket 8)
+[2025-11-18 22:53:11][SS] Client connected: 127.0.0.1:43656 (socket 5)
+[2025-11-18 22:53:11][SS] Received operation 6 for file alice1.txt (socket 5)
+[2025-11-18 22:53:11][SS] Client disconnected (socket 5)
+[2025-11-18 22:54:13][SS] Client connected: 127.0.0.1:51240 (socket 8)
+[2025-11-18 22:54:13][SS] Received operation 6 for file alice1.txt (socket 8)
+[2025-11-18 22:54:13][SS] Client disconnected (socket 8)
+[2025-11-18 22:54:13][SS] Client connected: 127.0.0.1:51254 (socket 5)
+[2025-11-18 22:54:13][SS] Received operation 6 for file bobby.txt (socket 5)
+[2025-11-18 22:54:13][SS] Client disconnected (socket 5)
+[2025-11-18 22:54:13][SS] Client connected: 127.0.0.1:51268 (socket 8)
+[2025-11-18 22:54:13][SS] Received operation 6 for file bobby.txt (socket 8)
+[2025-11-18 22:54:13][SS] Client disconnected (socket 8)

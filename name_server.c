@@ -3,6 +3,7 @@
 
 #define NM_PORT 8080
 #define METADATA_FILE "nm_metadata.dat"
+#define CLIENTS_FILE "nm_clients.dat"  // Add this
 #define TRIE_CHILDREN 256
 #define CACHE_SIZE 100
 
@@ -194,6 +195,21 @@ void init_name_server() {
         }
         log_message("NM", "Loaded %d files from metadata", nm.file_count);
     }
+
+    // Load client registry from file if exists
+    fp = fopen(CLIENTS_FILE, "rb");
+    if(fp) {
+        fread(&nm.client_count, sizeof(int), 1, fp);
+        fread(nm.clients, sizeof(ClientInfo), nm.client_count, fp);
+        fclose(fp);
+
+        // Mark all as inactive initially (they'll reconnect)
+        for(int i = 0; i < nm.client_count; i++) {
+            nm.clients[i].is_active = 0;
+        }
+
+        log_message("NM", "Loaded %d registered users from client registry", nm.client_count);
+    }
 }
 
 void save_metadata() {
@@ -201,6 +217,16 @@ void save_metadata() {
     if(fp) {
         fwrite(&nm.file_count, sizeof(int), 1, fp);
         fwrite(nm.files, sizeof(FileMetadata), nm.file_count, fp);
+        fclose(fp);
+    }
+}
+
+// Add new function to save client registry
+void save_clients() {
+    FILE *fp = fopen(CLIENTS_FILE, "wb");
+    if(fp) {
+        fwrite(&nm.client_count, sizeof(int), 1, fp);
+        fwrite(nm.clients, sizeof(ClientInfo), nm.client_count, fp);
         fclose(fp);
     }
 }
@@ -265,20 +291,54 @@ void handle_register_client(int client_sock, Message *msg) {
     inet_ntop(AF_INET, &addr.sin_addr, actual_ip, sizeof(actual_ip));
     int actual_port = ntohs(addr.sin_port);
 
-    ClientInfo *client = &nm.clients[nm.client_count];
-    sscanf(msg->data, "%s %d", client->ip, &client->port);
-    strcpy(client->username, msg->username);
-    client->is_active = 1;
+    // Check if user already exists in registry
+    int existing_idx = -1;
+    for(int i = 0; i < nm.client_count; i++) {
+        if(strcmp(nm.clients[i].username, msg->username) == 0) {
+            existing_idx = i;
+            break;
+        }
+    }
 
-    log_message("NM", "Client registered: %s (reported: %s:%d, actual: %s:%d)",
-                client->username, client->ip, client->port, actual_ip, actual_port);
+    if(existing_idx != -1) {
+        // Existing user reconnecting - update connection info and mark active
+        ClientInfo *client = &nm.clients[existing_idx];
+        sscanf(msg->data, "%s %d", client->ip, &client->port);
+        client->is_active = 1;
+
+        log_message("NM", "User reconnected: %s (reported: %s:%d, actual: %s:%d)",
+                    client->username, client->ip, client->port, actual_ip, actual_port);
+    } else {
+        // New user - add to registry
+        if(nm.client_count >= MAX_CLIENTS) {
+            Message response;
+            response.operation = OP_ERROR;
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Maximum clients limit reached");
+            send(client_sock, &response, sizeof(Message), 0);
+            pthread_mutex_unlock(&nm.lock);
+            return;
+        }
+
+        ClientInfo *client = &nm.clients[nm.client_count];
+        sscanf(msg->data, "%s %d", client->ip, &client->port);
+        strcpy(client->username, msg->username);
+        client->is_active = 1;
+
+        nm.client_count++;
+
+        log_message("NM", "New user registered: %s (reported: %s:%d, actual: %s:%d)",
+                    client->username, client->ip, client->port, actual_ip, actual_port);
+    }
+
+    // Save updated client registry
+    save_clients();
 
     Message response;
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     send(client_sock, &response, sizeof(Message), 0);
 
-    nm.client_count++;
     pthread_mutex_unlock(&nm.lock);
 }
 
@@ -769,26 +829,22 @@ void handle_list_users(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     char result[MAX_BUFFER_SIZE] = "";
-    char users[MAX_CLIENTS][MAX_USERNAME];
-    int user_count = 0;
 
-    for(int i = 0; i < nm.file_count; i++) {
-        int found = 0;
-        for(int j = 0; j < user_count; j++) {
-            if(strcmp(users[j], nm.files[i].owner) == 0) {
-                found = 1;
-                break;
-            }
-        }
-        if(!found) {
-            strcpy(users[user_count++], nm.files[i].owner);
-        }
-    }
+    // Show all registered users (from persistent registry)
+    if(nm.client_count == 0) {
+        strcpy(result, "--> No users registered in the system\n");
+    } else {
+        for(int i = 0; i < nm.client_count; i++) {
+            strcat(result, "--> ");
+            strcat(result, nm.clients[i].username);
 
-    for(int i = 0; i < user_count; i++) {
-        strcat(result, "--> ");
-        strcat(result, users[i]);
-        strcat(result, "\n");
+            // Optionally show if currently active
+            // if(nm.clients[i].is_active) {
+            //     strcat(result, " (active)");
+            // }
+
+            strcat(result, "\n");
+        }
     }
 
     Message response;
@@ -835,17 +891,17 @@ void update_file_size(const char *filename) {
 // Helper function to trim whitespace from start and end of string
 static void trim_whitespace(char *str) {
     if(!str || strlen(str) == 0) return;
-    
+
     // Trim leading whitespace
     int start = 0;
     while(str[start] == ' ' || str[start] == '\t' || str[start] == '\n' || str[start] == '\r') {
         start++;
     }
-    
+
     if(start > 0) {
         memmove(str, str + start, strlen(str) - start + 1);
     }
-    
+
     // Trim trailing whitespace
     int len = strlen(str);
     while(len > 0 && (str[len-1] == ' ' || str[len-1] == '\t' || str[len-1] == '\n' || str[len-1] == '\r')) {
@@ -894,22 +950,22 @@ static int format_file_for_execution(const char *file_content, char *formatted_o
         formatted_output[0] = '\0';
         return 0;
     }
-    
+
     int sentence_count;
     split_into_sentences(file_content, sentences, &sentence_count);
-    
+
     formatted_output[0] = '\0';
     size_t current_len = 0;
-    
+
     for(int i = 0; i < sentence_count; i++) {
         size_t sentence_len = strlen(sentences[i]);
-        
+
         // Check if adding this sentence would overflow
         if(current_len + sentence_len + 2 > output_size) {
             log_message("NM", "Warning: Formatted content exceeds buffer size, truncating");
             break;
         }
-        
+
         // Add sentence followed by newline
         if(i > 0) {
             strcat(formatted_output, "\n");
@@ -918,7 +974,7 @@ static int format_file_for_execution(const char *file_content, char *formatted_o
         strcat(formatted_output, sentences[i]);
         current_len += sentence_len;
     }
-    
+
     free(sentences);
     return sentence_count;
 }
@@ -928,25 +984,25 @@ static int stream_command_output(FILE *cmd_fp, int client_sock) {
     char line[512];
     int line_count = 0;
     Message response;
-    
+
     response.operation = OP_ACK;
-    
+
     // Stream output line by line
     while(fgets(line, sizeof(line), cmd_fp) != NULL) {
         line_count++;
-        
+
         // Send line as output chunk
         // Use error_code = ERR_SUCCESS to indicate more data coming
         response.error_code = ERR_SUCCESS;
         strncpy(response.data, line, MAX_BUFFER_SIZE - 1);
         response.data[MAX_BUFFER_SIZE - 1] = '\0';
-        
+
         if(send(client_sock, &response, sizeof(Message), 0) < 0) {
             log_message("NM", "Failed to send output line to client");
             return -1;
         }
     }
-    
+
     return line_count;
 }
 
@@ -986,7 +1042,7 @@ void handle_exec(int client_sock, Message *msg) {
         pthread_mutex_unlock(&nm.lock);
         return;
     }
-    
+
     StorageServerInfo *ss = &nm.storage_servers[ss_idx];
 
     // Connect to SS
@@ -999,7 +1055,7 @@ void handle_exec(int client_sock, Message *msg) {
         pthread_mutex_unlock(&nm.lock);
         return;
     }
-    
+
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(ss->client_port);
@@ -1059,7 +1115,7 @@ void handle_exec(int client_sock, Message *msg) {
     // Format file content for execution (split sentences, join with newlines)
     char formatted_content[MAX_BUFFER_SIZE];
     int sentence_count = format_file_for_execution(ss_response.data, formatted_content, sizeof(formatted_content));
-    
+
     if(sentence_count == 0) {
         response.operation = OP_ERROR;
         response.error_code = ERR_INVALID_OPERATION;
@@ -1113,10 +1169,10 @@ void handle_exec(int client_sock, Message *msg) {
     log_message("NM", "Starting to stream command output for %s", msg->filename);
     int lines_sent = stream_command_output(fp, client_sock);
     log_message("NM", "Finished streaming: %d lines sent", lines_sent);
-    
+
     int exit_status = pclose(fp);
     log_message("NM", "Command process closed with exit status %d", exit_status);
-    
+
     // Clean up temp file
     remove(temp_file);
 
@@ -1139,7 +1195,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.error_code = ERR_SUCCESS;
         sprintf(response.data, "EXEC_COMPLETE: Command executed successfully (%d lines sent)", lines_sent);
     }
-    
+
     // Send final completion message - critical that this always happens
     ssize_t sent_bytes = send(client_sock, &response, sizeof(Message), 0);
     if(sent_bytes < 0) {
@@ -1150,7 +1206,7 @@ void handle_exec(int client_sock, Message *msg) {
         log_message("NM", "Sent EXEC completion message successfully");
     }
 
-    log_message("NM", "Executed file %s for %s (%d lines, exit status %d)", 
+    log_message("NM", "Executed file %s for %s (%d lines, exit status %d)",
                 msg->filename, msg->username, lines_sent, exit_status);
 }
 

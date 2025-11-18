@@ -415,7 +415,7 @@ void cmd_write(char *filename, int sentence_num) {
         if(space_pos && sscanf(line, "%d", &word_idx) == 1) {
             // Extract content (everything after first space)
             char *content_start = space_pos + 1;
-            
+
             // Validate content length
             if(strlen(content_start) >= MAX_WORD_LENGTH) {
                 printf("⚠️  Warning: Content too long (max %d characters)\n", MAX_WORD_LENGTH - 1);
@@ -711,10 +711,10 @@ void cmd_exec(char *filename) {
         // Receive complete message - TCP may deliver partial messages, so we need to loop
         size_t total_received = 0;
         char *buffer = (char*)&response;
-        
+
         while(total_received < sizeof(Message)) {
             int bytes = recv(sock, buffer + total_received, sizeof(Message) - total_received, 0);
-            
+
             if(bytes <= 0) {
                 if(bytes == 0) {
                     // Connection closed by server
@@ -729,12 +729,12 @@ void cmd_exec(char *filename) {
                 }
                 goto exit_loop;
             }
-            
+
             total_received += bytes;
         }
 
         // Check if this is an error message
-        if(response.operation == OP_ERROR || 
+        if(response.operation == OP_ERROR ||
            (response.error_code != ERR_SUCCESS && strncmp(response.data, "EXEC_COMPLETE:", 14) != 0)) {
             printf("❌ Error: %s\n", response.data[0] ? response.data : get_error_string(response.error_code));
             error_occurred = 1;

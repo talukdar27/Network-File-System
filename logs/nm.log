@@ -318,3 +318,173 @@
 [2025-11-18 22:13:55][NM] Cache hit for file: mouse.txt
 [2025-11-18 22:13:55][NM] Response to HH (127.0.0.1:58174): Redirected to SS0 (127.0.0.1:9002) for READ
 [2025-11-18 22:13:55][NM] Client disconnected: 127.0.0.1:58174
+[2025-11-18 22:23:18][NM] Name Server started successfully
+[2025-11-18 22:23:24][NM] Request from  (127.0.0.1:44502): operation=13, file=
+[2025-11-18 22:23:24][NM] Storage Server registered: 127.0.0.1:9001 (connected from 127.0.0.1:44502, client_port: 9002)
+[2025-11-18 22:23:24][NM] Client disconnected: 127.0.0.1:44502
+[2025-11-18 22:23:30][NM] Request from koko (127.0.0.1:51248): operation=14, file=
+[2025-11-18 22:23:30][NM] Client registered: koko (reported: 127.0.0.1:9999, actual: 127.0.0.1:51248)
+[2025-11-18 22:23:30][NM] Client disconnected: 127.0.0.1:51248
+[2025-11-18 22:23:58][NM] Request from koko (127.0.0.1:53952): operation=3, file=mouse.txt
+[2025-11-18 22:23:58][NM] Added file mouse.txt to SS0 file list (total: 1)
+[2025-11-18 22:23:58][NM] File created: mouse.txt by koko (127.0.0.1:53952) on SS0 (127.0.0.1:9002)
+[2025-11-18 22:23:58][NM] Client disconnected: 127.0.0.1:53952
+[2025-11-18 22:24:05][NM] Request from koko (127.0.0.1:53956): operation=4, file=mouse.txt
+[2025-11-18 22:24:05][NM] Cached file: mouse.txt at index 0
+[2025-11-18 22:24:05][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:24:05][NM] Response to koko (127.0.0.1:53956): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-18 22:24:23][NM] Client disconnected: 127.0.0.1:53956
+[2025-11-18 22:24:31][NM] Request from koko (127.0.0.1:55990): operation=2, file=mouse.txt
+[2025-11-18 22:24:31][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:24:31][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:24:31][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:24:31][NM] Response to koko (127.0.0.1:55990): Redirected to SS0 (127.0.0.1:9002) for READ
+[2025-11-18 22:24:31][NM] Client disconnected: 127.0.0.1:55990
+[2025-11-18 22:24:37][NM] Request from koko (127.0.0.1:40756): operation=4, file=mouse.txt
+[2025-11-18 22:24:37][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:24:37][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:24:37][NM] Response to koko (127.0.0.1:40756): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-18 22:24:49][NM] Client disconnected: 127.0.0.1:40756
+[2025-11-18 22:25:01][NM] Request from koko (127.0.0.1:40994): operation=2, file=mouse.txt
+[2025-11-18 22:25:01][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:01][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:01][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:01][NM] Response to koko (127.0.0.1:40994): Redirected to SS0 (127.0.0.1:9002) for READ
+[2025-11-18 22:25:01][NM] Client disconnected: 127.0.0.1:40994
+[2025-11-18 22:25:11][NM] Request from koko (127.0.0.1:42872): operation=4, file=mouse.txt
+[2025-11-18 22:25:11][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:11][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:11][NM] Response to koko (127.0.0.1:42872): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-18 22:25:11][NM] Client disconnected: 127.0.0.1:42872
+[2025-11-18 22:25:21][NM] Request from koko (127.0.0.1:56070): operation=4, file=mouse.txt
+[2025-11-18 22:25:21][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:21][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:21][NM] Response to koko (127.0.0.1:56070): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-18 22:25:31][NM] Client disconnected: 127.0.0.1:56070
+[2025-11-18 22:25:37][NM] Request from koko (127.0.0.1:60152): operation=2, file=mouse.txt
+[2025-11-18 22:25:37][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:37][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:37][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:37][NM] Response to koko (127.0.0.1:60152): Redirected to SS0 (127.0.0.1:9002) for READ
+[2025-11-18 22:25:37][NM] Client disconnected: 127.0.0.1:60152
+[2025-11-18 22:25:43][NM] Request from koko (127.0.0.1:60158): operation=4, file=mouse.txt
+[2025-11-18 22:25:43][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:43][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:25:43][NM] Response to koko (127.0.0.1:60158): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-18 22:26:16][NM] Client disconnected: 127.0.0.1:60158
+[2025-11-18 22:26:21][NM] Request from koko (127.0.0.1:48138): operation=2, file=mouse.txt
+[2025-11-18 22:26:21][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:26:21][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:26:21][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:26:21][NM] Response to koko (127.0.0.1:48138): Redirected to SS0 (127.0.0.1:9002) for READ
+[2025-11-18 22:26:21][NM] Client disconnected: 127.0.0.1:48138
+[2025-11-18 22:26:31][NM] Request from koko (127.0.0.1:40248): operation=4, file=mouse.txt
+[2025-11-18 22:26:31][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:26:31][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:26:31][NM] Response to koko (127.0.0.1:40248): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-18 22:26:50][NM] Client disconnected: 127.0.0.1:40248
+[2025-11-18 22:26:54][NM] Request from koko (127.0.0.1:47294): operation=2, file=mouse.txt
+[2025-11-18 22:26:54][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:26:54][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:26:54][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:26:54][NM] Response to koko (127.0.0.1:47294): Redirected to SS0 (127.0.0.1:9002) for READ
+[2025-11-18 22:26:54][NM] Client disconnected: 127.0.0.1:47294
+[2025-11-18 22:27:25][NM] Request from koko (127.0.0.1:37272): operation=14, file=
+[2025-11-18 22:27:25][NM] Client registered: koko (reported: 127.0.0.1:9999, actual: 127.0.0.1:37272)
+[2025-11-18 22:27:25][NM] Client disconnected: 127.0.0.1:37272
+[2025-11-18 22:27:29][NM] Request from koko (127.0.0.1:37076): operation=3, file=bash.txt
+[2025-11-18 22:27:29][NM] Added file bash.txt to SS0 file list (total: 2)
+[2025-11-18 22:27:29][NM] File created: bash.txt by koko (127.0.0.1:37076) on SS0 (127.0.0.1:9002)
+[2025-11-18 22:27:29][NM] Client disconnected: 127.0.0.1:37076
+[2025-11-18 22:27:47][NM] Request from koko (127.0.0.1:55806): operation=2, file=bash.txt
+[2025-11-18 22:27:47][NM] Cached file: bash.txt at index 1
+[2025-11-18 22:27:47][NM] Cache hit for file: bash.txt
+[2025-11-18 22:27:47][NM] Cache hit for file: bash.txt
+[2025-11-18 22:27:47][NM] Response to koko (127.0.0.1:55806): Redirected to SS0 (127.0.0.1:9002) for READ
+[2025-11-18 22:27:47][NM] Client disconnected: 127.0.0.1:55806
+[2025-11-18 22:27:59][NM] Request from koko (127.0.0.1:34210): operation=11, file=bash.txt
+[2025-11-18 22:27:59][NM] Cache hit for file: bash.txt
+[2025-11-18 22:27:59][NM] Cache hit for file: bash.txt
+[2025-11-18 22:27:59][NM] Starting to stream command output for bash.txt
+[2025-11-18 22:27:59][NM] Finished streaming: 23 lines sent
+[2025-11-18 22:27:59][NM] Command process closed with exit status 0
+[2025-11-18 22:27:59][NM] Sent EXEC completion message successfully
+[2025-11-18 22:27:59][NM] Executed file bash.txt for koko (23 lines, exit status 0)
+[2025-11-18 22:27:59][NM] Response to koko (127.0.0.1:34210): EXEC bash.txt completed
+[2025-11-18 22:27:59][NM] Client disconnected: 127.0.0.1:34210
+[2025-11-18 22:28:10][NM] Request from koko (127.0.0.1:42440): operation=1, file=bash.txt
+[2025-11-18 22:28:10][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:28:10][NM] Cache hit for file: bash.txt
+[2025-11-18 22:28:10][NM] Response to koko (127.0.0.1:42440): VIEW completed
+[2025-11-18 22:28:10][NM] Client disconnected: 127.0.0.1:42440
+[2025-11-18 22:28:14][NM] Request from koko (127.0.0.1:42444): operation=1, file=bash.txt
+[2025-11-18 22:28:14][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:28:14][NM] Cache hit for file: bash.txt
+[2025-11-18 22:28:14][NM] Cache hit for file: mouse.txt
+[2025-11-18 22:28:14][NM] Cache hit for file: bash.txt
+[2025-11-18 22:28:14][NM] Response to koko (127.0.0.1:42444): VIEW completed
+[2025-11-18 22:28:14][NM] Client disconnected: 127.0.0.1:42444
+[2025-11-18 22:50:26][NM] Name Server started successfully
+[2025-11-18 22:50:31][NM] Request from  (127.0.0.1:54980): operation=13, file=
+[2025-11-18 22:50:31][NM] Storage Server registered: 127.0.0.1:9001 (connected from 127.0.0.1:54980, client_port: 9002)
+[2025-11-18 22:50:31][NM] Client disconnected: 127.0.0.1:54980
+[2025-11-18 22:50:37][NM] Request from alice (127.0.0.1:45014): operation=14, file=
+[2025-11-18 22:50:37][NM] New user registered: alice (reported: 127.0.0.1:9999, actual: 127.0.0.1:45014)
+[2025-11-18 22:50:37][NM] Client disconnected: 127.0.0.1:45014
+[2025-11-18 22:50:50][NM] Request from Bob (127.0.0.1:44602): operation=14, file=
+[2025-11-18 22:50:50][NM] New user registered: Bob (reported: 127.0.0.1:9999, actual: 127.0.0.1:44602)
+[2025-11-18 22:50:50][NM] Client disconnected: 127.0.0.1:44602
+[2025-11-18 22:51:13][NM] Request from alice (127.0.0.1:55340): operation=3, file=alice1.txt
+[2025-11-18 22:51:13][NM] Added file alice1.txt to SS0 file list (total: 1)
+[2025-11-18 22:51:13][NM] File created: alice1.txt by alice (127.0.0.1:55340) on SS0 (127.0.0.1:9002)
+[2025-11-18 22:51:13][NM] Client disconnected: 127.0.0.1:55340
+[2025-11-18 22:51:19][NM] Request from alice (127.0.0.1:54412): operation=2, file=alice1.txt
+[2025-11-18 22:51:19][NM] Cached file: alice1.txt at index 0
+[2025-11-18 22:51:19][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:51:19][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:51:19][NM] Response to alice (127.0.0.1:54412): Redirected to SS0 (127.0.0.1:9002) for READ
+[2025-11-18 22:51:19][NM] Client disconnected: 127.0.0.1:54412
+[2025-11-18 22:51:30][NM] Request from alice (127.0.0.1:44394): operation=4, file=alice1.txt
+[2025-11-18 22:51:30][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:51:30][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:51:30][NM] Response to alice (127.0.0.1:44394): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-18 22:51:49][NM] Client disconnected: 127.0.0.1:44394
+[2025-11-18 22:52:21][NM] Request from alice (127.0.0.1:57556): operation=8, file=
+[2025-11-18 22:52:21][NM] Response to alice (127.0.0.1:57556): LIST completed
+[2025-11-18 22:52:21][NM] Client disconnected: 127.0.0.1:57556
+[2025-11-18 22:52:38][NM] Request from Bob (127.0.0.1:35904): operation=3, file=bobby.txt
+[2025-11-18 22:52:38][NM] Added file bobby.txt to SS0 file list (total: 2)
+[2025-11-18 22:52:38][NM] File created: bobby.txt by Bob (127.0.0.1:35904) on SS0 (127.0.0.1:9002)
+[2025-11-18 22:52:38][NM] Client disconnected: 127.0.0.1:35904
+[2025-11-18 22:52:44][NM] Request from Bob (127.0.0.1:35914): operation=4, file=bobby.txt
+[2025-11-18 22:52:44][NM] Cached file: bobby.txt at index 1
+[2025-11-18 22:52:44][NM] Cache hit for file: bobby.txt
+[2025-11-18 22:52:44][NM] Response to Bob (127.0.0.1:35914): Redirected to SS0 (127.0.0.1:9002) for WRITE
+[2025-11-18 22:52:52][NM] Client disconnected: 127.0.0.1:35914
+[2025-11-18 22:52:58][NM] Request from Bob (127.0.0.1:38490): operation=8, file=
+[2025-11-18 22:52:58][NM] Response to Bob (127.0.0.1:38490): LIST completed
+[2025-11-18 22:52:58][NM] Client disconnected: 127.0.0.1:38490
+[2025-11-18 22:53:05][NM] Request from Bob (127.0.0.1:38506): operation=1, file=
+[2025-11-18 22:53:05][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:53:05][NM] Cache hit for file: bobby.txt
+[2025-11-18 22:53:05][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:53:05][NM] Cache hit for file: bobby.txt
+[2025-11-18 22:53:05][NM] Response to Bob (127.0.0.1:38506): VIEW completed
+[2025-11-18 22:53:05][NM] Client disconnected: 127.0.0.1:38506
+[2025-11-18 22:53:11][NM] Request from alice (127.0.0.1:40320): operation=1, file=
+[2025-11-18 22:53:11][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:53:11][NM] Cache hit for file: bobby.txt
+[2025-11-18 22:53:11][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:53:11][NM] Cache hit for file: bobby.txt
+[2025-11-18 22:53:11][NM] Response to alice (127.0.0.1:40320): VIEW completed
+[2025-11-18 22:53:11][NM] Client disconnected: 127.0.0.1:40320
+[2025-11-18 22:53:59][NM] Request from Bob (127.0.0.1:59636): operation=14, file=
+[2025-11-18 22:53:59][NM] User reconnected: Bob (reported: 127.0.0.1:9999, actual: 127.0.0.1:59636)
+[2025-11-18 22:53:59][NM] Client disconnected: 127.0.0.1:59636
+[2025-11-18 22:54:13][NM] Request from Bob (127.0.0.1:47192): operation=1, file=
+[2025-11-18 22:54:13][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:54:13][NM] Cache hit for file: bobby.txt
+[2025-11-18 22:54:13][NM] Cache hit for file: alice1.txt
+[2025-11-18 22:54:13][NM] Cache hit for file: bobby.txt
+[2025-11-18 22:54:13][NM] Response to Bob (127.0.0.1:47192): VIEW completed
+[2025-11-18 22:54:13][NM] Client disconnected: 127.0.0.1:47192
