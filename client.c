@@ -393,8 +393,8 @@ void cmd_write(char *filename, int sentence_num) {
     // Read word updates from user
     printf("Enter words (format: <index> <word>). Type ETIRW when finished.\n");
     printf("Note: Use delimiters (. ! ?) to create new sentences.\n");
+    printf("      Indices can be non-sequential (e.g., 0, 3, 5, 2).\n");
     char line[MAX_BUFFER_SIZE];
-    int expected_index = 0;
 
     while(1) {
         printf("Client: ");
@@ -422,9 +422,14 @@ void cmd_write(char *filename, int sentence_num) {
                 continue;
             }
 
-            if(word_idx != expected_index) {
-                printf("⚠️  Warning: Expected index %d, got %d. Please enter words sequentially.\n",
-                       expected_index, word_idx);
+            // Validate index (non-negative, reasonable bounds)
+            if(word_idx < 0) {
+                printf("⚠️  Warning: Word index cannot be negative (got %d)\n", word_idx);
+                continue;
+            }
+
+            if(word_idx >= 200) {
+                printf("⚠️  Warning: Word index out of range (max 199, got %d)\n", word_idx);
                 continue;
             }
 
@@ -449,7 +454,6 @@ void cmd_write(char *filename, int sentence_num) {
                 if(strstr(response.data, "Delimiter detected")) {
                     printf("ℹ️  %s\n", response.data);
                 }
-                expected_index++;
             }
         } else {
             printf("⚠️  Invalid format. Use: <index> <content>\n");
@@ -821,7 +825,7 @@ void print_help() {
     printf("  HELP                        - Show this help\n");
     printf("  EXIT                        - Exit the client\n\n");
     printf("📝 Write Session Tips:\n");
-    printf("  - Words must be entered sequentially (0, 1, 2, ...)\n");
+    printf("  - Word indices can be non-sequential (e.g., 0, 3, 5, 2)\n");
     printf("  - Use ETIRW to end the write session and save\n");
     printf("  - Sentence delimiters (. ! ?) create new sentences automatically\n\n");
 }

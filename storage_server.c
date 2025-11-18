@@ -212,6 +212,47 @@ void trim_whitespace(char *str) {
     str[len] = '\0';
 }
 
+// Helper function to parse a sentence into words array
+// Returns the number of words parsed
+// Words are sequences of non-whitespace characters separated by spaces
+int parse_sentence_into_words(const char *sentence, char words[][MAX_WORD_LENGTH], int max_words) {
+    if(!sentence || strlen(sentence) == 0) {
+        return 0;
+    }
+    
+    int word_count = 0;
+    int i = 0;
+    int len = strlen(sentence);
+    
+    while(i < len && word_count < max_words) {
+        // Skip whitespace
+        while(i < len && (sentence[i] == ' ' || sentence[i] == '\t' || 
+                          sentence[i] == '\n' || sentence[i] == '\r')) {
+            i++;
+        }
+        
+        if(i >= len) break;
+        
+        // Extract word (sequence of non-whitespace characters)
+        int word_start = i;
+        int word_len = 0;
+        while(i < len && sentence[i] != ' ' && sentence[i] != '\t' && 
+              sentence[i] != '\n' && sentence[i] != '\r' && 
+              word_len < MAX_WORD_LENGTH - 1) {
+            i++;
+            word_len++;
+        }
+        
+        if(word_len > 0) {
+            strncpy(words[word_count], sentence + word_start, word_len);
+            words[word_count][word_len] = '\0';
+            word_count++;
+        }
+    }
+    
+    return word_count;
+}
+
 void split_into_sentences(const char *content, char sentences[][MAX_SENTENCE_LENGTH], int *count) {
     *count = 0;
     int sent_idx = 0;
@@ -339,6 +380,10 @@ void handle_write(int client_sock, Message *msg) {
     // Save original sentence count for concurrent write detection
     int original_sentence_count = sentence_count;
 
+    // Validate sentence index: must be within valid range [0, sentence_count]
+    // Allow writing to existing sentences: sentence_num < sentence_count
+    // Allow appending new sentence: sentence_num == sentence_count
+    // Reject skipping sentences: sentence_num > sentence_count
     if(msg->sentence_num > sentence_count) {
         free(sentences);
         response.operation = OP_ERROR;
@@ -360,9 +405,46 @@ void handle_write(int client_sock, Message *msg) {
         return;
     }
 
-    // If writing to a new sentence at the end
+    // If writing to a new sentence at the end (appending)
     if(msg->sentence_num == sentence_count) {
-        // Check bounds before accessing array
+        // Check if we can append: if there are existing sentences, the last one must end with a delimiter
+        if(sentence_count > 0) {
+            // Check if the last sentence ends with a delimiter
+            int last_sent_idx = sentence_count - 1;
+            int last_sent_len = strlen(sentences[last_sent_idx]);
+            int has_delimiter = 0;
+            
+            if(last_sent_len > 0) {
+                char last_char = sentences[last_sent_idx][last_sent_len - 1];
+                if(last_char == '.' || last_char == '!' || last_char == '?') {
+                    has_delimiter = 1;
+                }
+            }
+            
+            if(!has_delimiter) {
+                // Cannot append: last sentence doesn't end with delimiter
+                free(sentences);
+                response.operation = OP_ERROR;
+                response.error_code = ERR_INDEX_OUT_OF_RANGE;
+                strcpy(response.data, "Sentence index out of range");
+                send(client_sock, &response, sizeof(Message), 0);
+                
+                // Release lock and clear client association
+                pthread_mutex_lock(&ss.global_lock);
+                for(int i = 0; i < ss.lock_count; i++) {
+                    if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
+                       ss.sentence_locks[i].sentence_num == msg->sentence_num) {
+                        ss.sentence_locks[i].client_sock = -1;
+                        break;
+                    }
+                }
+                pthread_mutex_unlock(&ss.global_lock);
+                pthread_mutex_unlock(lock);
+                return;
+            }
+        }
+        
+        // Appending a new sentence - initialize empty sentence
         if(sentence_count >= 0 && sentence_count < MAX_FILES) {
             sentences[sentence_count][0] = '\0';
             sentence_count++;
@@ -386,9 +468,22 @@ void handle_write(int client_sock, Message *msg) {
         }
     }
 
-    // Clear the sentence we're editing - ensure bounds check
-    if(msg->sentence_num >= 0 && msg->sentence_num < MAX_FILES) {
-        sentences[msg->sentence_num][0] = '\0';
+    // Parse the existing sentence into words (if it exists)
+    // This allows us to insert words at arbitrary positions
+    char words[200][MAX_WORD_LENGTH];  // Increased size to allow expansion
+    // Initialize entire array to zeros (empty strings)
+    memset(words, 0, sizeof(words));
+    int word_count = 0;
+    
+    // Get the current sentence content
+    if(msg->sentence_num >= 0 && msg->sentence_num < sentence_count && msg->sentence_num < MAX_FILES) {
+        // Parse existing sentence into words
+        word_count = parse_sentence_into_words(sentences[msg->sentence_num], words, 200);
+        log_message("SS", "Parsed sentence %d into %d words: '%s'", 
+                    msg->sentence_num, word_count, sentences[msg->sentence_num]);
+    } else if(msg->sentence_num >= 0 && msg->sentence_num < MAX_FILES) {
+        // New sentence - start with empty word array
+        word_count = 0;
     } else {
         free(sentences);
         response.operation = OP_ERROR;
@@ -414,12 +509,8 @@ void handle_write(int client_sock, Message *msg) {
     strcpy(response.data, "Write session started. Send words or ETIRW to finish.");
     send(client_sock, &response, sizeof(Message), 0);
 
-    log_message("SS", "Write session started for %s sentence %d", msg->filename, msg->sentence_num);
-
-    // Build the sentence word by word
-    char words[100][MAX_WORD_LENGTH];
-    int word_count = 0;
-    int new_sentences_created = 0;
+    log_message("SS", "Write session started for %s sentence %d (current word count: %d)", 
+                msg->filename, msg->sentence_num, word_count);
 
     // Receive word updates until ETIRW
     while(1) {
@@ -484,25 +575,112 @@ void handle_write(int client_sock, Message *msg) {
             word_content[len-1] = '\0';
         }
 
-        // Check for sequential indexing
-        if(word_idx != word_count) {
+        // Validate word index: must be non-negative and within reasonable bounds
+        if(word_idx < 0) {
             response.operation = OP_ERROR;
             response.error_code = ERR_INDEX_OUT_OF_RANGE;
-            sprintf(response.data, "Expected index %d, got %d", word_count, word_idx);
+            sprintf(response.data, "Word index cannot be negative (got %d)", word_idx);
             send(client_sock, &response, sizeof(Message), 0);
             continue;
         }
 
-        if(word_count >= 100) {
+        if(word_idx >= 200) {
             response.operation = OP_ERROR;
-            response.error_code = ERR_SERVER_ERROR;
-            strcpy(response.data, "Too many words in sentence");
+            response.error_code = ERR_INDEX_OUT_OF_RANGE;
+            sprintf(response.data, "Word index out of range (max 199, got %d)", word_idx);
             send(client_sock, &response, sizeof(Message), 0);
             continue;
         }
 
-        // Add word to array
-        strcpy(words[word_count++], word_content);
+        // Handle insertion/update at the specified index
+        // If inserting at an existing index, shift words forward
+        // If inserting beyond current size, expand array (gaps remain empty)
+        if(word_idx < word_count) {
+            // Inserting at an existing position: shift words from this index forward
+            // Count words in the content to determine how many positions it occupies
+            int words_in_content = 1;  // At least 1 word
+            int in_word = 0;
+            for(int i = 0; word_content[i] != '\0'; i++) {
+                if(word_content[i] != ' ' && word_content[i] != '\t' && word_content[i] != '\n') {
+                    if(!in_word) {
+                        words_in_content++;
+                        in_word = 1;
+                    }
+                } else {
+                    in_word = 0;
+                }
+            }
+            // words_in_content now counts spaces+1, but we want actual word count
+            // Re-count properly
+            words_in_content = 0;
+            in_word = 0;
+            for(int i = 0; word_content[i] != '\0'; i++) {
+                if(word_content[i] != ' ' && word_content[i] != '\t' && word_content[i] != '\n' && word_content[i] != '\r') {
+                    if(!in_word) {
+                        words_in_content++;
+                        in_word = 1;
+                    }
+                } else {
+                    in_word = 0;
+                }
+            }
+            
+            // Shift words to the right by words_in_content positions
+            int shift_amount = words_in_content;
+            int new_word_count = word_count + shift_amount;
+            if(new_word_count > 200) {
+                response.operation = OP_ERROR;
+                response.error_code = ERR_SERVER_ERROR;
+                strcpy(response.data, "Too many words in sentence");
+                send(client_sock, &response, sizeof(Message), 0);
+                continue;
+            }
+            
+            // Shift words to the right to make room for the new content
+            // Shift from the end backwards to avoid overwriting
+            for(int i = word_count - 1; i >= word_idx; i--) {
+                int new_pos = i + shift_amount;
+                if(new_pos < 200 && i < 200) {
+                    strncpy(words[new_pos], words[i], MAX_WORD_LENGTH - 1);
+                    words[new_pos][MAX_WORD_LENGTH - 1] = '\0';
+                }
+            }
+            
+            // Clear the positions that will be occupied by the new content
+            // (The content is stored as one entry, but occupies multiple positions conceptually)
+            // Actually, we store it at word_idx, and the gaps represent the other word positions
+            for(int i = word_idx + 1; i < word_idx + shift_amount && i < 200; i++) {
+                words[i][0] = '\0';  // Mark as gap
+            }
+            
+            // Now insert the new word content at the specified position
+            strncpy(words[word_idx], word_content, MAX_WORD_LENGTH - 1);
+            words[word_idx][MAX_WORD_LENGTH - 1] = '\0';
+            
+            word_count = new_word_count;
+        } else {
+            // Inserting beyond current size: insert at the specified index (creating gaps)
+            // When inserting at index N where N >= word_count, insert at position N
+            // Gaps (empty words) between word_count and N will be skipped during rebuild
+            if(word_idx >= 200) {
+                response.operation = OP_ERROR;
+                response.error_code = ERR_INDEX_OUT_OF_RANGE;
+                sprintf(response.data, "Word index out of range (max 199, got %d)", word_idx);
+                send(client_sock, &response, sizeof(Message), 0);
+                continue;
+            }
+            
+            // Insert at the specified index (beyond current word_count)
+            // This creates gaps which will be skipped during sentence rebuild
+            strncpy(words[word_idx], word_content, MAX_WORD_LENGTH - 1);
+            words[word_idx][MAX_WORD_LENGTH - 1] = '\0';
+            
+            // Update word_count to accommodate this index
+            word_count = word_idx + 1;
+        }
+        
+        log_message("SS", "Updated word at index %d: '%s' (total words: %d)", 
+                    word_idx, word_content, word_count);
 
         // Check if this word contains a sentence delimiter
         int has_delimiter = 0;
@@ -518,7 +696,6 @@ void handle_write(int client_sock, Message *msg) {
 
         if(has_delimiter) {
             sprintf(response.data, "ACK - Delimiter detected. New sentence will be created.");
-            new_sentences_created = 1;
         } else {
             strcpy(response.data, "ACK");
         }
@@ -526,14 +703,22 @@ void handle_write(int client_sock, Message *msg) {
         send(client_sock, &response, sizeof(Message), 0);
     }
 
-    // Rebuild the sentence from words
+    // Rebuild the sentence from words array
+    // Skip empty words (gaps) and concatenate non-empty words
     char new_sentence_content[MAX_SENTENCE_LENGTH] = "";
+    int first_word = 1;
     for(int i = 0; i < word_count; i++) {
-        if(i > 0) strcat(new_sentence_content, " ");
-        strcat(new_sentence_content, words[i]);
+        // Skip empty words (these are gaps from non-sequential insertion)
+        if(strlen(words[i]) > 0) {
+            if(!first_word) {
+                strcat(new_sentence_content, " ");
+            }
+            strcat(new_sentence_content, words[i]);
+            first_word = 0;
+        }
     }
 
-    log_message("SS", "Built sentence: '%s'", new_sentence_content);
+    log_message("SS", "Built sentence from %d words: '%s'", word_count, new_sentence_content);
 
     // Re-read file content after ETIRW to detect concurrent changes
     // This ensures we have the latest state before writing
