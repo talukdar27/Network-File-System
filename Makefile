@@ -29,6 +29,8 @@ common.o: common.c common.h
 clean:
 	rm -f *.o name_server storage_server client
 	rm -f nm_metadata.dat nm_clients.dat
+
+	
 	rm -rf logs/
 	rm -rf storage/
 
