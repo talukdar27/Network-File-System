@@ -148,6 +148,49 @@ You'll be prompted to enter your username:
 Enter your username: alice
 Connecting to Name Server...
 ✓ Connected to Name Server as alice
+```## Running the System
+
+### Step 1: Start the Name Server
+
+```bash
+./name_server
+```
+
+The Name Server starts on port **8080** by default. You should see:
+```
+Starting Name Server on port 8080...
+[timestamp][NM] Name Server started successfully
+```
+
+### Step 2: Start Storage Server(s)
+
+```bash
+./storage_server <nm_port> <client_port> <nm_ip>
+```
+
+**Parameters:**
+- `nm_port`: Port for Name Server communication (e.g., 9001)
+- `client_port`: Port for client connections (e.g., 9002)
+- `nm_ip`: IP address of Name Server (e.g., 127.0.0.1)
+
+**Example:**
+```bash
+./storage_server 9001 9002 127.0.0.1
+```
+
+You can start multiple Storage Servers for load distribution. The Name Server will distribute files across available Storage Servers using round-robin.
+
+### Step 3: Start Client(s)
+
+```bash
+./client
+```
+
+You'll be prompted to enter your username:
+```
+Enter your username: alice
+Connecting to Name Server...
+✓ Connected to Name Server as alice
 ```
 
 Multiple clients can run simultaneously with different usernames.
