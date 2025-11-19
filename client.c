@@ -120,12 +120,19 @@ void init_client() {
         exit(1);
     }
 
-    strcpy(client.nm_ip, NM_IP);
+    // Check for environment variable first, then default
+    char *nm_ip_env = getenv("NM_IP");
+    if(nm_ip_env) {
+        strcpy(client.nm_ip, nm_ip_env);
+    } else {
+        strcpy(client.nm_ip, NM_IP);
+    }
+
     client.nm_port = NM_PORT;
     client.session_active = 1;
     update_activity();
 
-    printf("Connecting to Name Server...\n");
+    printf("Connecting to Name Server at %s:%d...\n", client.nm_ip, client.nm_port);
 
     // Register with NM
     int sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -345,7 +352,7 @@ void cmd_read(char *filename) {
     } else {
         strcpy(actual_filename, filename);
     }
-    
+
     // Clear and include folder path in message to SS if present
     memset(msg.data, 0, MAX_BUFFER_SIZE);
     strcpy(msg.filename, actual_filename); // Send actual filename to SS
@@ -354,7 +361,7 @@ void cmd_read(char *filename) {
     }
     send(ss_sock, &msg, sizeof(Message), 0);
     int ss_bytes = recv(ss_sock, &response, sizeof(Message), 0);
-    
+
     if(ss_bytes <= 0) {
         printf("❌ Error: Connection lost or timeout\n");
         close(ss_sock);
@@ -433,6 +440,7 @@ void cmd_write(char *filename, int sentence_num) {
 
     if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
         printf("❌ Failed to connect to Storage Server\n");
+        close(ss_sock);
         close(sock);
         return;
     }
@@ -445,7 +453,7 @@ void cmd_write(char *filename, int sentence_num) {
     } else {
         strcpy(actual_filename, filename);
     }
-    
+
     // Clear and include folder path in message to SS if present
     memset(msg.data, 0, MAX_BUFFER_SIZE);
     strcpy(msg.filename, actual_filename); // Send actual filename to SS
@@ -478,6 +486,7 @@ void cmd_write(char *filename, int sentence_num) {
         // Check for ETIRW command to end write session
         if(strcasecmp(line, "ETIRW") == 0) {
             Message end_msg;
+            memset(&end_msg, 0, sizeof(Message));  // Clear the message structure
             strcpy(end_msg.data, "ETIRW");
             send(ss_sock, &end_msg, sizeof(Message), 0);
             break;
@@ -508,6 +517,7 @@ void cmd_write(char *filename, int sentence_num) {
             }
 
             Message update;
+            memset(&update, 0, sizeof(Message));  // Clear the message structure
             strcpy(update.data, line); // Send full line including spaces
 
             if(send(ss_sock, &update, sizeof(Message), 0) < 0) {
@@ -522,12 +532,13 @@ void cmd_write(char *filename, int sentence_num) {
             }
 
             if(response.error_code != ERR_SUCCESS) {
-                printf("❌ Error: %s\n", get_error_string(response.error_code));
+                printf("❌ Error: %s\n", response.data);
             } else {
-                // Check if delimiter was detected
+                // Check if delimiter was detected - only print informational messages
                 if(strstr(response.data, "Delimiter detected")) {
                     printf("ℹ️  %s\n", response.data);
                 }
+                // Don't print "ACK" for every word - less verbose
             }
         } else {
             printf("⚠️  Invalid format. Use: <index> <content>\n");
@@ -538,12 +549,25 @@ void cmd_write(char *filename, int sentence_num) {
     }
 
     printf("Processing write...\n");
+
+    // Receive final response with timeout to avoid hanging
+    struct timeval tv;
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    setsockopt(ss_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
     bytes = recv(ss_sock, &response, sizeof(Message), 0);
 
     if(bytes > 0) {
-        printf("✓ %s\n", response.data);
+        if(response.error_code == ERR_SUCCESS) {
+            printf("✓ %s\n", response.data);
+        } else {
+            printf("❌ Error: %s\n", response.data);
+        }
+    } else if(bytes == 0) {
+        printf("⚠️  Connection closed by server\n");
     } else {
-        printf("❌ Connection lost during final confirmation\n");
+        printf("❌ Connection lost or timeout during final confirmation\n");
     }
 
     close(ss_sock);
@@ -1247,10 +1271,15 @@ void print_help() {
     printf("  - Sentence delimiters (. ! ?) create new sentences automatically\n\n");
 }
 
-int main() {
+int main(int argc, char *argv[]) {
     printf("╔════════════════════════════════════════╗\n");
     printf("║   Network File System - Client v1.0   ║\n");
     printf("╚════════════════════════════════════════╝\n\n");
+
+    // Allow specifying NM IP as command-line argument
+    if(argc > 1) {
+        printf("Using Name Server IP: %s\n", argv[1]);
+    }
 
     init_client();
 

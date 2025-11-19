@@ -39,7 +39,7 @@ void init_storage_server(int nm_port, int client_port, const char *nm_ip) {
 
     // Create storage directory if not exists
     mkdir(STORAGE_DIR, 0777);
-    
+
     // Create checkpoints directory if not exists
     char checkpoint_base[MAX_PATH_LENGTH];
     sprintf(checkpoint_base, "%s/%s", STORAGE_DIR, CHECKPOINT_DIR);
@@ -66,7 +66,7 @@ char* get_file_path_with_folder(const char *filename, const char *folder_path, c
         char folder_full_path[MAX_PATH_LENGTH];
         sprintf(folder_full_path, "%s/%s", STORAGE_DIR, folder_path);
         mkdir(folder_full_path, 0777);
-        
+
         sprintf(buffer, "%s/%s/%s", STORAGE_DIR, folder_path, filename);
     } else {
         sprintf(buffer, "%s/%s", STORAGE_DIR, filename);
@@ -143,9 +143,9 @@ void release_client_locks(int client_sock) {
 // Sentences after split_sentence_num need to shift forward by (new_count - 1)
 void update_locks_after_split(const char *filename, int split_sentence_num, int new_count) {
     pthread_mutex_lock(&ss.global_lock);
-    
+
     int shift_amount = new_count - 1; // How many positions to shift
-    
+
     for(int i = 0; i < ss.lock_count; i++) {
         if(strcmp(ss.sentence_locks[i].filename, filename) == 0) {
             // If lock is on a sentence after the split point, shift it forward
@@ -166,13 +166,13 @@ void update_locks_after_split(const char *filename, int split_sentence_num, int 
             }
         }
     }
-    
+
     pthread_mutex_unlock(&ss.global_lock);
 }
 
 void handle_create(int client_sock, Message *msg) {
     char filepath[MAX_PATH_LENGTH];
-    
+
     // Check if folder path is provided in msg->data
     if(msg->data[0] != '\0' && strchr(msg->data, '/') == NULL) {
         // msg->data contains folder path
@@ -212,7 +212,7 @@ void handle_read(int client_sock, Message *msg) {
         get_file_path(msg->filename, filepath);
     }
 
-    log_message("SS", "handle_read: filename=%s, data='%s', filepath=%s", 
+    log_message("SS", "handle_read: filename=%s, data='%s', filepath=%s",
                 msg->filename, msg->data, filepath);
 
     Message response;
@@ -238,7 +238,7 @@ void handle_read(int client_sock, Message *msg) {
     memset(response.data, 0, MAX_BUFFER_SIZE); // Clear first
     strncpy(response.data, content, MAX_BUFFER_SIZE - 1);
     response.data[MAX_BUFFER_SIZE - 1] = '\0'; // Ensure null termination
-    
+
     int sent = send(client_sock, &response, sizeof(Message), 0);
     if(sent < 0) {
         log_message("SS", "Failed to send read response: %s", strerror(errno));
@@ -250,17 +250,17 @@ void handle_read(int client_sock, Message *msg) {
 // Helper function to trim whitespace from start and end of string
 void trim_whitespace(char *str) {
     if(!str || strlen(str) == 0) return;
-    
+
     // Trim leading whitespace
     int start = 0;
     while(str[start] == ' ' || str[start] == '\t' || str[start] == '\n' || str[start] == '\r') {
         start++;
     }
-    
+
     if(start > 0) {
         memmove(str, str + start, strlen(str) - start + 1);
     }
-    
+
     // Trim trailing whitespace
     int len = strlen(str);
     while(len > 0 && (str[len-1] == ' ' || str[len-1] == '\t' || str[len-1] == '\n' || str[len-1] == '\r')) {
@@ -276,37 +276,37 @@ int parse_sentence_into_words(const char *sentence, char words[][MAX_WORD_LENGTH
     if(!sentence || strlen(sentence) == 0) {
         return 0;
     }
-    
+
     int word_count = 0;
     int i = 0;
     int len = strlen(sentence);
-    
+
     while(i < len && word_count < max_words) {
         // Skip whitespace
-        while(i < len && (sentence[i] == ' ' || sentence[i] == '\t' || 
+        while(i < len && (sentence[i] == ' ' || sentence[i] == '\t' ||
                           sentence[i] == '\n' || sentence[i] == '\r')) {
             i++;
         }
-        
+
         if(i >= len) break;
-        
+
         // Extract word (sequence of non-whitespace characters)
         int word_start = i;
         int word_len = 0;
-        while(i < len && sentence[i] != ' ' && sentence[i] != '\t' && 
-              sentence[i] != '\n' && sentence[i] != '\r' && 
+        while(i < len && sentence[i] != ' ' && sentence[i] != '\t' &&
+              sentence[i] != '\n' && sentence[i] != '\r' &&
               word_len < MAX_WORD_LENGTH - 1) {
             i++;
             word_len++;
         }
-        
+
         if(word_len > 0) {
             strncpy(words[word_count], sentence + word_start, word_len);
             words[word_count][word_len] = '\0';
             word_count++;
         }
     }
-    
+
     return word_count;
 }
 
@@ -377,7 +377,7 @@ void handle_write(int client_sock, Message *msg) {
     log_message("SS", "Getting sentence lock...");
     pthread_mutex_t *lock = get_sentence_lock(msg->filename, msg->sentence_num, client_sock);
     log_message("SS", "Got sentence lock: %p", (void*)lock);
-    
+
     // Update editor username for this lock (need to re-acquire global_lock)
     pthread_mutex_lock(&ss.global_lock);
     for(int i = 0; i < ss.lock_count; i++) {
@@ -458,7 +458,7 @@ void handle_write(int client_sock, Message *msg) {
     }
     int sentence_count;
     split_into_sentences(content, sentences, &sentence_count);
-    
+
     // Save original sentence count for concurrent write detection
     int original_sentence_count = sentence_count;
 
@@ -495,14 +495,14 @@ void handle_write(int client_sock, Message *msg) {
             int last_sent_idx = sentence_count - 1;
             int last_sent_len = strlen(sentences[last_sent_idx]);
             int has_delimiter = 0;
-            
+
             if(last_sent_len > 0) {
                 char last_char = sentences[last_sent_idx][last_sent_len - 1];
                 if(last_char == '.' || last_char == '!' || last_char == '?') {
                     has_delimiter = 1;
                 }
             }
-            
+
             if(!has_delimiter) {
                 // Cannot append: last sentence doesn't end with delimiter
                 free(sentences);
@@ -510,7 +510,7 @@ void handle_write(int client_sock, Message *msg) {
                 response.error_code = ERR_INDEX_OUT_OF_RANGE;
                 strcpy(response.data, "Sentence index out of range");
                 send(client_sock, &response, sizeof(Message), 0);
-                
+
                 // Release lock and clear client association
                 pthread_mutex_lock(&ss.global_lock);
                 for(int i = 0; i < ss.lock_count; i++) {
@@ -525,7 +525,7 @@ void handle_write(int client_sock, Message *msg) {
                 return;
             }
         }
-        
+
         // Appending a new sentence - initialize empty sentence
         if(sentence_count >= 0 && sentence_count < MAX_FILES) {
             sentences[sentence_count][0] = '\0';
@@ -556,12 +556,12 @@ void handle_write(int client_sock, Message *msg) {
     // Initialize entire array to zeros (empty strings)
     memset(words, 0, sizeof(words));
     int word_count = 0;
-    
+
     // Get the current sentence content
     if(msg->sentence_num >= 0 && msg->sentence_num < sentence_count && msg->sentence_num < MAX_FILES) {
         // Parse existing sentence into words
         word_count = parse_sentence_into_words(sentences[msg->sentence_num], words, 200);
-        log_message("SS", "Parsed sentence %d into %d words: '%s'", 
+        log_message("SS", "Parsed sentence %d into %d words: '%s'",
                     msg->sentence_num, word_count, sentences[msg->sentence_num]);
     } else if(msg->sentence_num >= 0 && msg->sentence_num < MAX_FILES) {
         // New sentence - start with empty word array
@@ -591,7 +591,7 @@ void handle_write(int client_sock, Message *msg) {
     strcpy(response.data, "Write session started. Send words or ETIRW to finish.");
     send(client_sock, &response, sizeof(Message), 0);
 
-    log_message("SS", "Write session started for %s sentence %d (current word count: %d)", 
+    log_message("SS", "Write session started for %s sentence %d (current word count: %d)",
                 msg->filename, msg->sentence_num, word_count);
 
     // Receive word updates until ETIRW
@@ -626,7 +626,7 @@ void handle_write(int client_sock, Message *msg) {
         // Parse word update: "word_index content" (content can contain spaces)
         int word_idx;
         char word_content[MAX_WORD_LENGTH];
-        
+
         // Find the first space to separate index from content
         char *space_pos = strchr(update.data, ' ');
         if(!space_pos) {
@@ -636,7 +636,7 @@ void handle_write(int client_sock, Message *msg) {
             send(client_sock, &response, sizeof(Message), 0);
             continue;
         }
-        
+
         // Extract index
         if(sscanf(update.data, "%d", &word_idx) != 1) {
             response.operation = OP_ERROR;
@@ -645,12 +645,12 @@ void handle_write(int client_sock, Message *msg) {
             send(client_sock, &response, sizeof(Message), 0);
             continue;
         }
-        
+
         // Extract content (everything after the first space)
         space_pos++; // Skip the space
         strncpy(word_content, space_pos, MAX_WORD_LENGTH - 1);
         word_content[MAX_WORD_LENGTH - 1] = '\0';
-        
+
         // Trim trailing newline if present
         int len = strlen(word_content);
         if(len > 0 && word_content[len-1] == '\n') {
@@ -706,7 +706,7 @@ void handle_write(int client_sock, Message *msg) {
                     in_word = 0;
                 }
             }
-            
+
             // Shift words to the right by words_in_content positions
             int shift_amount = words_in_content;
             int new_word_count = word_count + shift_amount;
@@ -717,7 +717,7 @@ void handle_write(int client_sock, Message *msg) {
                 send(client_sock, &response, sizeof(Message), 0);
                 continue;
             }
-            
+
             // Shift words to the right to make room for the new content
             // Shift from the end backwards to avoid overwriting
             for(int i = word_count - 1; i >= word_idx; i--) {
@@ -727,18 +727,18 @@ void handle_write(int client_sock, Message *msg) {
                     words[new_pos][MAX_WORD_LENGTH - 1] = '\0';
                 }
             }
-            
+
             // Clear the positions that will be occupied by the new content
             // (The content is stored as one entry, but occupies multiple positions conceptually)
             // Actually, we store it at word_idx, and the gaps represent the other word positions
             for(int i = word_idx + 1; i < word_idx + shift_amount && i < 200; i++) {
                 words[i][0] = '\0';  // Mark as gap
             }
-            
+
             // Now insert the new word content at the specified position
             strncpy(words[word_idx], word_content, MAX_WORD_LENGTH - 1);
             words[word_idx][MAX_WORD_LENGTH - 1] = '\0';
-            
+
             word_count = new_word_count;
         } else {
             // Inserting beyond current size: insert at the specified index (creating gaps)
@@ -751,17 +751,17 @@ void handle_write(int client_sock, Message *msg) {
                 send(client_sock, &response, sizeof(Message), 0);
                 continue;
             }
-            
+
             // Insert at the specified index (beyond current word_count)
             // This creates gaps which will be skipped during sentence rebuild
             strncpy(words[word_idx], word_content, MAX_WORD_LENGTH - 1);
             words[word_idx][MAX_WORD_LENGTH - 1] = '\0';
-            
+
             // Update word_count to accommodate this index
             word_count = word_idx + 1;
         }
-        
-        log_message("SS", "Updated word at index %d: '%s' (total words: %d)", 
+
+        log_message("SS", "Updated word at index %d: '%s' (total words: %d)",
                     word_idx, word_content, word_count);
 
         // Check if this word contains a sentence delimiter
@@ -841,7 +841,7 @@ void handle_write(int client_sock, Message *msg) {
     if(current_sentence_count != original_sentence_count) {
         log_message("SS", "Warning: Sentence count changed from %d to %d (concurrent write detected)",
                     original_sentence_count, current_sentence_count);
-        
+
         // Verify the sentence we're editing still exists
         if(msg->sentence_num >= current_sentence_count) {
             free(sentences);
@@ -864,7 +864,7 @@ void handle_write(int client_sock, Message *msg) {
             pthread_mutex_unlock(lock);
             return;
         }
-        
+
         // Update sentence count to current
         sentence_count = current_sentence_count;
     }
@@ -993,7 +993,7 @@ void handle_write(int client_sock, Message *msg) {
     // Atomic write: Write to temporary file first, then rename
     char temp_filepath[MAX_PATH_LENGTH + 10];
     sprintf(temp_filepath, "%s.tmp", filepath);
-    
+
     long file_size = 0;
     fp = fopen(temp_filepath, "w");
     if(!fp) {
@@ -1086,9 +1086,9 @@ void handle_delete(int client_sock, Message *msg) {
     // For delete, we need to search in all possible locations
     // Try root first (backward compatible), then try with folder if provided
     get_file_path(msg->filename, filepath);
-    
+
     // If file not found and folder path might be in msg->data, try with folder
-    if(access(filepath, F_OK) != 0 && msg->data[0] != '\0' && 
+    if(access(filepath, F_OK) != 0 && msg->data[0] != '\0' &&
        strchr(msg->data, '/') == NULL && strchr(msg->data, ' ') == NULL) {
         get_file_path_with_folder(msg->filename, msg->data, filepath);
     }
@@ -1354,7 +1354,7 @@ void handle_revert(int client_sock, Message *msg) {
     // Format: "FOLDER|folder_path|TAG|checkpoint_tag" or "FOLDER||TAG|checkpoint_tag"
     char folder_path[MAX_PATH_LENGTH] = "";
     char checkpoint_tag[MAX_FILENAME];
-    
+
     if(strncmp(msg->data, "FOLDER|", 7) == 0) {
         // New format with folder path
         char *folder_start = msg->data + 7;
@@ -1439,7 +1439,7 @@ void handle_revert(int client_sock, Message *msg) {
 
 void handle_create_folder(int client_sock, Message *msg) {
     Message response;
-    
+
     // Parse folder path from msg->data
     char folder_path[MAX_PATH_LENGTH];
     strncpy(folder_path, msg->data, MAX_PATH_LENGTH - 1);
@@ -1448,7 +1448,7 @@ void handle_create_folder(int client_sock, Message *msg) {
     // Create folder directory structure
     char folder_full_path[MAX_PATH_LENGTH];
     sprintf(folder_full_path, "%s/%s", STORAGE_DIR, folder_path);
-    
+
     // Create all parent directories if needed
     char *path = folder_full_path;
     char *slash = strchr(path + strlen(STORAGE_DIR) + 1, '/');
@@ -1470,14 +1470,14 @@ void handle_create_folder(int client_sock, Message *msg) {
 
 void handle_move_file(int client_sock, Message *msg) {
     Message response;
-    
+
     // Parse old and new folder paths from msg->data
     // Format: "OLD_FOLDER|old_path|NEW_FOLDER|new_path" or just "new_path" (backward compat)
     char old_folder_path[MAX_PATH_LENGTH] = "";
     char target_folder[MAX_PATH_LENGTH] = "";
-    
+
     log_message("SS", "handle_move_file: filename=%s, data='%s'", msg->filename, msg->data);
-    
+
     if(strncmp(msg->data, "OLD_FOLDER|", 11) == 0) {
         // Parse structured format
         char *old_start = msg->data + 11;
@@ -1554,12 +1554,12 @@ void handle_move_file(int client_sock, Message *msg) {
 
 void handle_sync_file(int client_sock, Message *msg) {
     Message response;
-    
+
     // Parse folder path and content from msg->data
     // Format: "FOLDER|folder_path|CONTENT|file_content" or just file_content
     char folder_path[MAX_PATH_LENGTH] = "";
     char *file_content = msg->data;
-    
+
     if(strncmp(msg->data, "FOLDER|", 7) == 0) {
         char *folder_start = msg->data + 7;
         char *folder_end = strstr(folder_start, "|CONTENT|");
@@ -1645,7 +1645,7 @@ void* send_heartbeat(void *arg) {
             heartbeat_msg.operation = OP_HEARTBEAT;
             strcpy(heartbeat_msg.username, "SS");
             send(nm_sock, &heartbeat_msg, sizeof(Message), 0);
-            
+
             Message response;
             recv(nm_sock, &response, sizeof(Message), 0);
             close(nm_sock);
@@ -1665,7 +1665,7 @@ void handle_get_editors(int client_sock, Message *msg) {
            ss.sentence_locks[i].client_sock != -1 &&
            ss.sentence_locks[i].editor_username[0] != '\0') {
             char line[256];
-            sprintf(line, "--> Sentence %d: %s\n", 
+            sprintf(line, "--> Sentence %d: %s\n",
                     ss.sentence_locks[i].sentence_num, ss.sentence_locks[i].editor_username);
             strcat(result, line);
             found = 1;
@@ -1881,16 +1881,23 @@ void register_with_nm() {
         exit(1);
     }
 
-    // Send registration with IP and ports
+    // Get the actual IP used for this connection
+    struct sockaddr_in local_addr;
+    socklen_t addr_len = sizeof(local_addr);
+    getsockname(sock, (struct sockaddr*)&local_addr, &addr_len);
+    char actual_ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &local_addr.sin_addr, actual_ip, sizeof(actual_ip));
+
+    // Send registration with actual IP and ports
     Message msg;
     msg.operation = OP_REGISTER_SS;
-    sprintf(msg.data, "127.0.0.1 %d %d", ss.nm_port, ss.client_port);
+    sprintf(msg.data, "%s %d %d", actual_ip, ss.nm_port, ss.client_port);
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
     recv(sock, &response, sizeof(Message), 0);
 
-    log_message("SS", "Registered with Name Server successfully");
+    log_message("SS", "Registered with Name Server successfully with IP: %s", actual_ip);
 
     // Scan storage directory for existing files
     DIR *dir = opendir(STORAGE_DIR);

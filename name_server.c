@@ -486,7 +486,7 @@ void handle_create(int client_sock, Message *msg) {
     char actual_filename[MAX_FILENAME];
     char folder_path[MAX_PATH_LENGTH] = "";
     char *slash_pos = strrchr(msg->filename, '/'); // Use LAST slash for nested paths
-    
+
     if(slash_pos) {
         // Extract folder path (everything before last slash)
         int folder_len = slash_pos - msg->filename;
@@ -522,7 +522,7 @@ void handle_create(int client_sock, Message *msg) {
     trie_insert(nm.file_trie, actual_filename, nm.file_count);
     ss_add_file(ss_idx, actual_filename);
     nm.file_count++;
-    
+
     // If folder path exists, ensure folder is registered
     if(folder_path[0] != '\0') {
         // Check if folder already exists
@@ -693,7 +693,7 @@ void handle_view(int client_sock, Message *msg) {
         if(nm.files[i].folder_path[0] != '\0') {
             continue; // Skip files in folders
         }
-        
+
         int has_access = check_permission(nm.files[i].filename, msg->username, ACCESS_READ);
 
         if(show_all || has_access) {
@@ -754,7 +754,7 @@ void handle_view(int client_sock, Message *msg) {
             if(nm.files[i].folder_path[0] == '\0') {
                 continue;
             }
-            
+
             // VIEW -a shows ALL files on system, including those without access
             // (consistent with root file behavior where show_all bypasses access check)
 
@@ -769,13 +769,13 @@ void handle_view(int client_sock, Message *msg) {
                 if(nm.files[i].size > 0) {
                     int ss_idx = nm.files[i].ss_index;
                     // Use replica if primary is down
-                    if(!nm.storage_servers[ss_idx].is_active && 
+                    if(!nm.storage_servers[ss_idx].is_active &&
                        nm.files[i].replica_ss_index >= 0 &&
                        nm.files[i].replica_ss_index < nm.ss_count &&
                        nm.storage_servers[nm.files[i].replica_ss_index].is_active) {
                         ss_idx = nm.files[i].replica_ss_index;
                     }
-                    
+
                     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
                     struct sockaddr_in ss_addr;
                     ss_addr.sin_family = AF_INET;
@@ -807,7 +807,7 @@ void handle_view(int client_sock, Message *msg) {
                 // Display folder file with folder path in filename column
                 char display_name[MAX_FILENAME + MAX_PATH_LENGTH];
                 sprintf(display_name, "%s/%s", nm.files[i].folder_path, nm.files[i].filename);
-                
+
                 char line[512];
                 sprintf(line, "| %-24s | %5ld | %5ld | %16s | %5s |\n",
                         display_name,
@@ -1184,7 +1184,7 @@ void handle_approve_request(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
-    
+
     // Parse filename and requester from msg->data
     char filename[MAX_FILENAME];
     char requester[MAX_USERNAME];
@@ -1287,7 +1287,7 @@ void handle_reject_request(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
-    
+
     // Parse filename and requester from msg->data
     char filename[MAX_FILENAME];
     char requester[MAX_USERNAME];
@@ -1698,7 +1698,7 @@ void handle_create_folder(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
-    
+
     // Parse folder path from msg->data or msg->filename
     char folder_path[MAX_PATH_LENGTH];
     if(msg->data[0] != '\0') {
@@ -1710,7 +1710,7 @@ void handle_create_folder(int client_sock, Message *msg) {
     }
 
     // Validate folder path (no empty, no leading/trailing slashes)
-    if(folder_path[0] == '\0' || folder_path[0] == '/' || 
+    if(folder_path[0] == '\0' || folder_path[0] == '/' ||
        folder_path[strlen(folder_path)-1] == '/') {
         response.operation = OP_ERROR;
         response.error_code = ERR_INVALID_COMMAND;
@@ -1781,7 +1781,7 @@ void handle_move(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
-    
+
     // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
     char actual_filename[MAX_FILENAME];
     char folder_path_from_filename[MAX_PATH_LENGTH] = "";
@@ -1794,7 +1794,7 @@ void handle_move(int client_sock, Message *msg) {
     } else {
         strcpy(actual_filename, msg->filename);
     }
-    
+
     int idx = trie_search(nm.file_trie, actual_filename);
 
     if(idx == -1) {
@@ -1807,7 +1807,7 @@ void handle_move(int client_sock, Message *msg) {
     }
 
     // Verify folder path matches if folder was specified in filename
-    if(folder_path_from_filename[0] != '\0' && 
+    if(folder_path_from_filename[0] != '\0' &&
        strcmp(nm.files[idx].folder_path, folder_path_from_filename) != 0) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
@@ -1905,7 +1905,7 @@ void handle_view_folder(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
-    
+
     // Parse folder path from msg->data or msg->filename
     char folder_path[MAX_PATH_LENGTH];
     if(msg->data[0] != '\0') {
@@ -1999,10 +1999,10 @@ void* replicate_file_async(void *arg) {
                 close(replica_sock);
 
                 if(sync_response.error_code == ERR_SUCCESS) {
-                    log_message("NM", "File replicated: %s from SS%d to SS%d", 
+                    log_message("NM", "File replicated: %s from SS%d to SS%d",
                                 repl_args->filename, repl_args->primary_ss_idx, repl_args->replica_ss_idx);
                 } else {
-                    log_message("NM", "Replication failed: %s to SS%d", 
+                    log_message("NM", "Replication failed: %s to SS%d",
                                 repl_args->filename, repl_args->replica_ss_idx);
                 }
             }
@@ -2026,7 +2026,7 @@ void handle_heartbeat(int client_sock, Message *msg) {
 
     // Find matching SS
     for(int i = 0; i < nm.ss_count; i++) {
-        if(strcmp(nm.storage_servers[i].ip, ss_ip) == 0 && 
+        if(strcmp(nm.storage_servers[i].ip, ss_ip) == 0 &&
            nm.storage_servers[i].nm_port == ss_port) {
             nm.storage_servers[i].last_heartbeat = time(NULL);
             if(!nm.storage_servers[i].is_active) {
@@ -2539,19 +2539,19 @@ void* handle_client(void *arg) {
                     int idx = trie_search(nm.file_trie, msg.filename);
                     if(idx != -1) {
                         int ss_idx = nm.files[idx].ss_index;
-                        if(!nm.storage_servers[ss_idx].is_active && 
+                        if(!nm.storage_servers[ss_idx].is_active &&
                            nm.files[idx].replica_ss_index >= 0 &&
                            nm.files[idx].replica_ss_index < nm.ss_count &&
                            nm.storage_servers[nm.files[idx].replica_ss_index].is_active) {
                             ss_idx = nm.files[idx].replica_ss_index;
                         }
-                        
+
                         int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
                         struct sockaddr_in ss_addr;
                         ss_addr.sin_family = AF_INET;
                         ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
                         inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
-                        
+
                         if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
                             send(ss_sock, &msg, sizeof(Message), 0);
                             Message ss_response;
@@ -2576,7 +2576,7 @@ void* handle_client(void *arg) {
             {
                 // These operations require SS info but don't update file size
                 pthread_mutex_lock(&nm.lock);
-                
+
                 // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
                 char actual_filename[MAX_FILENAME];
                 char folder_path_from_filename[MAX_PATH_LENGTH] = "";
@@ -2589,7 +2589,7 @@ void* handle_client(void *arg) {
                 } else {
                     strcpy(actual_filename, msg.filename);
                 }
-                
+
                 int idx = trie_search(nm.file_trie, actual_filename);
 
                 Message response;
@@ -2602,7 +2602,7 @@ void* handle_client(void *arg) {
                                 msg.operation == OP_READ ? "READ" : "STREAM");
                 } else {
                     // Verify folder path matches if folder was specified in filename
-                    if(folder_path_from_filename[0] != '\0' && 
+                    if(folder_path_from_filename[0] != '\0' &&
                        strcmp(nm.files[idx].folder_path, folder_path_from_filename) != 0) {
                         response.operation = OP_ERROR;
                         response.error_code = ERR_FILE_NOT_FOUND;
@@ -2610,7 +2610,7 @@ void* handle_client(void *arg) {
                         pthread_mutex_unlock(&nm.lock);
                         break;
                     }
-                    
+
                     // Check permissions (use actual filename)
                     if(!check_permission(actual_filename, msg.username, ACCESS_READ)) {
                         response.operation = OP_ERROR;
@@ -2652,7 +2652,7 @@ void* handle_client(void *arg) {
             {
                 // These operations require SS info and update metadata
                 pthread_mutex_lock(&nm.lock);
-                
+
                 // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
                 char actual_filename[MAX_FILENAME];
                 char folder_path_from_filename[MAX_PATH_LENGTH] = "";
@@ -2665,7 +2665,7 @@ void* handle_client(void *arg) {
                 } else {
                     strcpy(actual_filename, msg.filename);
                 }
-                
+
                 int idx = trie_search(nm.file_trie, actual_filename);
 
                 Message response;
@@ -2679,7 +2679,7 @@ void* handle_client(void *arg) {
                     pthread_mutex_unlock(&nm.lock);
                 } else {
                     // Verify folder path matches if folder was specified in filename
-                    if(folder_path_from_filename[0] != '\0' && 
+                    if(folder_path_from_filename[0] != '\0' &&
                        strcmp(nm.files[idx].folder_path, folder_path_from_filename) != 0) {
                         response.operation = OP_ERROR;
                         response.error_code = ERR_FILE_NOT_FOUND;
@@ -2687,7 +2687,7 @@ void* handle_client(void *arg) {
                         pthread_mutex_unlock(&nm.lock);
                         break;
                     }
-                    
+
                     // Check permissions (use actual filename)
                     if(!check_permission(actual_filename, msg.username, ACCESS_WRITE)) {
                         response.operation = OP_ERROR;
@@ -2700,12 +2700,12 @@ void* handle_client(void *arg) {
                     } else {
                         // Send SS info to client (use replica if primary is down)
                         int ss_idx = nm.files[idx].ss_index;
-                        if(!nm.storage_servers[ss_idx].is_active && 
+                        if(!nm.storage_servers[ss_idx].is_active &&
                            nm.files[idx].replica_ss_index >= 0 &&
                            nm.files[idx].replica_ss_index < nm.ss_count &&
                            nm.storage_servers[nm.files[idx].replica_ss_index].is_active) {
                             ss_idx = nm.files[idx].replica_ss_index;
-                            log_message("NM", "Using replica SS%d for file %s (primary SS%d is down)", 
+                            log_message("NM", "Using replica SS%d for file %s (primary SS%d is down)",
                                         ss_idx, msg.filename, nm.files[idx].ss_index);
                         }
 
@@ -2726,7 +2726,7 @@ void* handle_client(void *arg) {
                         save_metadata();
 
                         // Trigger async replication if replica exists
-                        if(msg.operation == OP_WRITE && nm.files[idx].replica_ss_index >= 0 && 
+                        if(msg.operation == OP_WRITE && nm.files[idx].replica_ss_index >= 0 &&
                            nm.files[idx].replica_ss_index < nm.ss_count &&
                            nm.storage_servers[nm.files[idx].replica_ss_index].is_active) {
                             struct {
@@ -2774,13 +2774,13 @@ int main() {
 
     struct sockaddr_in server_addr;
     server_addr.sin_family = AF_INET;
-    server_addr.sin_addr.s_addr = INADDR_ANY;
+    server_addr.sin_addr.s_addr = INADDR_ANY;  // Already listening on all interfaces - GOOD!
     server_addr.sin_port = htons(NM_PORT);
 
     bind(server_sock, (struct sockaddr*)&server_addr, sizeof(server_addr));
     listen(server_sock, 50);
 
-    log_message("NM", "Name Server started successfully");
+    log_message("NM", "Name Server started successfully on 0.0.0.0:%d", NM_PORT);
 
     // Start background thread for SS health monitoring
     pthread_t monitor_thread;
