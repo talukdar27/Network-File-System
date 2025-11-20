@@ -619,7 +619,18 @@ void handle_write(int client_sock, Message *msg) {
         }
 
         // Check for ETIRW command (end write session)
-        if(strcasecmp(update.data, "ETIRW") == 0) {
+        // Trim whitespace from update.data before comparison
+        char trimmed_data[MAX_BUFFER_SIZE];
+        strncpy(trimmed_data, update.data, MAX_BUFFER_SIZE - 1);
+        trimmed_data[MAX_BUFFER_SIZE - 1] = '\0';
+        // Remove trailing whitespace
+        int len = strlen(trimmed_data);
+        while(len > 0 && (trimmed_data[len-1] == ' ' || trimmed_data[len-1] == '\t' || 
+                          trimmed_data[len-1] == '\n' || trimmed_data[len-1] == '\r')) {
+            trimmed_data[--len] = '\0';
+        }
+        
+        if(strcasecmp(trimmed_data, "ETIRW") == 0) {
             log_message("SS", "Received ETIRW command, finalizing write");
             break;
         }
@@ -633,7 +644,7 @@ void handle_write(int client_sock, Message *msg) {
         if(!space_pos) {
             response.operation = OP_ERROR;
             response.error_code = ERR_INVALID_OPERATION;
-            strcpy(response.data, "Invalid format. Use: <index> <word>");
+            sprintf(response.data, "Invalid format. Use: <index> <word> (received: '%s')", update.data);
             send(client_sock, &response, sizeof(Message), 0);
             continue;
         }
