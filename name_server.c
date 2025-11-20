@@ -430,20 +430,21 @@ void handle_register_ss(int client_sock, Message *msg) {
             final_ip[INET_ADDRSTRLEN - 1] = '\0';
         }
     } else {
-        // Strategy 2: Use connection IP (most reliable for NAT/VPN scenarios)
-        // This is the IP the Name Server actually sees from the connection
-        if(strcmp(connection_ip, "127.0.0.1") != 0 && strcmp(connection_ip, "::1") != 0 && 
-           strcmp(connection_ip, "0.0.0.0") != 0) {
-            strncpy(final_ip, connection_ip, INET_ADDRSTRLEN - 1);
+        // Strategy 2: Prefer reported IP if it's valid (Storage Server knows its own IP best)
+        // Only use connection IP if reported IP is invalid or localhost
+        if(strcmp(reported_ip, "127.0.0.1") != 0 && strcmp(reported_ip, "::1") != 0 && 
+           strcmp(reported_ip, "0.0.0.0") != 0 && is_valid_ip(reported_ip, NULL)) {
+            strncpy(final_ip, reported_ip, INET_ADDRSTRLEN - 1);
             final_ip[INET_ADDRSTRLEN - 1] = '\0';
-            strategy_used = "connection IP (getpeername)";
+            strategy_used = "reported IP from Storage Server";
         } else {
-            // Strategy 3: Use reported IP if it's valid and not localhost
-            if(strcmp(reported_ip, "127.0.0.1") != 0 && strcmp(reported_ip, "::1") != 0 && 
-               strcmp(reported_ip, "0.0.0.0") != 0 && is_valid_ip(reported_ip, NULL)) {
-                strncpy(final_ip, reported_ip, INET_ADDRSTRLEN - 1);
+            // Strategy 3: Use connection IP (most reliable for NAT/VPN scenarios)
+            // This is the IP the Name Server actually sees from the connection
+            if(strcmp(connection_ip, "127.0.0.1") != 0 && strcmp(connection_ip, "::1") != 0 && 
+               strcmp(connection_ip, "0.0.0.0") != 0) {
+                strncpy(final_ip, connection_ip, INET_ADDRSTRLEN - 1);
                 final_ip[INET_ADDRSTRLEN - 1] = '\0';
-                strategy_used = "reported IP from Storage Server";
+                strategy_used = "connection IP (getpeername)";
             } else {
                 // Strategy 4: Fallback to localhost (backwards compatibility for single-device setup)
                 strncpy(final_ip, "127.0.0.1", INET_ADDRSTRLEN - 1);
@@ -763,12 +764,12 @@ void handle_create(int client_sock, Message *msg) {
 
                     save_metadata();
                     
-                    // Ensure response.data is properly set (forward SS response but ensure it's valid)
-                    if(response.data[0] == '\0') {
-                        strcpy(response.data, "File Created Successfully!");
-                    }
+                    // Always set a clean success message (don't trust SS response.data which might contain log messages)
+                    memset(response.data, 0, MAX_BUFFER_SIZE);
+                    strcpy(response.data, "File Created Successfully!");
                     // Ensure operation is OP_ACK for success
                     response.operation = OP_ACK;
+                    response.error_code = ERR_SUCCESS;
                 } else {
                     // Storage Server returned an error - don't create metadata
                     // Ensure we have a proper error message
