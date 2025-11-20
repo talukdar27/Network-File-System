@@ -86,6 +86,34 @@ int send_complete_message(int sock, const Message *msg) {
     return total_sent;
 }
 
+// Validate IP address - returns 1 if valid, 0 otherwise
+int is_valid_ip(const char *ip, const char *nm_ip) {
+    if(!ip || strlen(ip) == 0) {
+        return 0;
+    }
+    
+    // Reject 0.0.0.0 (invalid binding address)
+    if(strcmp(ip, "0.0.0.0") == 0) {
+        return 0;
+    }
+    
+    // Validate IP format using inet_pton
+    struct sockaddr_in sa;
+    if(inet_pton(AF_INET, ip, &(sa.sin_addr)) != 1) {
+        return 0;
+    }
+    
+    // If nm_ip is provided and matches, reject (SS and NM on same device - use localhost instead)
+    if(nm_ip && strlen(nm_ip) > 0 && strcmp(ip, nm_ip) == 0) {
+        // Allow if both are localhost (single-device mode)
+        if(strcmp(ip, "127.0.0.1") != 0 && strcmp(ip, "::1") != 0) {
+            return 0;
+        }
+    }
+    
+    return 1;
+}
+
 // Set socket timeout for send and receive operations
 void set_socket_timeout(int sock, int seconds) {
     struct timeval timeout;
@@ -1986,14 +2014,39 @@ void register_with_nm() {
     }
 
     // Get the actual IP used for this connection
-    // Strategy 3: Check environment variable override first
+    // Multi-strategy IP detection with priority order:
+    // 1. Environment variable override (SS_IP) - highest priority
+    // 2. Interface preference (SS_INTERFACE) - if specified
+    // 3. getsockname() on connection socket
+    // 4. Multi-interface detection using getifaddrs()
+    // 5. Fallback to localhost (backwards compatibility)
+    
     char actual_ip[INET_ADDRSTRLEN];
+    const char *detection_method = "unknown";
+    
+    // Strategy 1: Check environment variable override (highest priority)
     char *env_ip = getenv("SS_IP");
     if(env_ip && strlen(env_ip) > 0) {
         strncpy(actual_ip, env_ip, sizeof(actual_ip) - 1);
         actual_ip[sizeof(actual_ip) - 1] = '\0';
-    } else {
-        // Strategy 1: Try getsockname() first
+        detection_method = "SS_IP environment variable";
+        
+        // Validate the env var IP
+        if(!is_valid_ip(actual_ip, ss.nm_ip)) {
+            log_message("SS", "WARNING: SS_IP environment variable contains invalid IP: %s, falling back to interface detection", actual_ip);
+            env_ip = NULL; // Fall through to other strategies
+        } else {
+            log_message("SS", "Using IP from SS_IP environment variable: %s", actual_ip);
+            goto ip_validated;
+        }
+    }
+    
+    if(!env_ip) {
+        // Strategy 2: Check for interface preference (SS_INTERFACE env var)
+        char *preferred_interface = getenv("SS_INTERFACE");
+        char preferred_ip[INET_ADDRSTRLEN] = "";
+        
+        // Strategy 3: Try getsockname() first
         struct sockaddr_in local_addr;
         socklen_t addr_len = sizeof(local_addr);
         if(getsockname(sock, (struct sockaddr*)&local_addr, &addr_len) == 0) {
@@ -2001,46 +2054,87 @@ void register_with_nm() {
             inet_ntop(AF_INET, &local_addr.sin_addr, detected_ip, sizeof(detected_ip));
             
             // If not localhost, use it
-            if(strcmp(detected_ip, "127.0.0.1") != 0 && strcmp(detected_ip, "::1") != 0) {
+            if(strcmp(detected_ip, "127.0.0.1") != 0 && strcmp(detected_ip, "::1") != 0 && 
+               strcmp(detected_ip, "0.0.0.0") != 0) {
                 strncpy(actual_ip, detected_ip, sizeof(actual_ip) - 1);
                 actual_ip[sizeof(actual_ip) - 1] = '\0';
-            } else {
-                // Strategy 1: Multi-interface detection using getifaddrs()
-                struct ifaddrs *ifaddrs_ptr, *ifa;
-                if(getifaddrs(&ifaddrs_ptr) == 0) {
-                    // Find first non-loopback IPv4 interface
-                    for(ifa = ifaddrs_ptr; ifa != NULL; ifa = ifa->ifa_next) {
-                        if(ifa->ifa_addr == NULL) continue;
-                        if(ifa->ifa_addr->sa_family != AF_INET) continue;
-                        
-                        struct sockaddr_in *sin = (struct sockaddr_in*)ifa->ifa_addr;
-                        char if_ip[INET_ADDRSTRLEN];
-                        inet_ntop(AF_INET, &sin->sin_addr, if_ip, sizeof(if_ip));
-                        
-                        // Skip loopback and link-local addresses
-                        if(strcmp(if_ip, "127.0.0.1") == 0 || strncmp(if_ip, "169.254.", 8) == 0) {
-                            continue;
-                        }
-                        
-                        // Use first non-loopback IPv4 address found
-                        strncpy(actual_ip, if_ip, sizeof(actual_ip) - 1);
-                        actual_ip[sizeof(actual_ip) - 1] = '\0';
-                        freeifaddrs(ifaddrs_ptr);
-                        goto ip_found;
-                    }
-                    freeifaddrs(ifaddrs_ptr);
-                }
-                // Fallback to 127.0.0.1 (maintains backwards compatibility)
-                strncpy(actual_ip, "127.0.0.1", sizeof(actual_ip) - 1);
-                actual_ip[sizeof(actual_ip) - 1] = '\0';
+                detection_method = "getsockname() on connection socket";
+                goto ip_validated;
             }
-        } else {
-            // Fallback to 127.0.0.1 (maintains backwards compatibility)
-            strncpy(actual_ip, "127.0.0.1", sizeof(actual_ip) - 1);
-            actual_ip[sizeof(actual_ip) - 1] = '\0';
         }
+        
+        // Strategy 4: Multi-interface detection using getifaddrs()
+        struct ifaddrs *ifaddrs_ptr, *ifa;
+        if(getifaddrs(&ifaddrs_ptr) == 0) {
+            // First pass: Look for preferred interface if specified
+            if(preferred_interface && strlen(preferred_interface) > 0) {
+                for(ifa = ifaddrs_ptr; ifa != NULL; ifa = ifa->ifa_next) {
+                    if(ifa->ifa_addr == NULL) continue;
+                    if(ifa->ifa_addr->sa_family != AF_INET) continue;
+                    if(strcmp(ifa->ifa_name, preferred_interface) != 0) continue;
+                    
+                    struct sockaddr_in *sin = (struct sockaddr_in*)ifa->ifa_addr;
+                    char if_ip[INET_ADDRSTRLEN];
+                    inet_ntop(AF_INET, &sin->sin_addr, if_ip, sizeof(if_ip));
+                    
+                    // Skip loopback and link-local addresses
+                    if(strcmp(if_ip, "127.0.0.1") != 0 && strncmp(if_ip, "169.254.", 8) != 0) {
+                        strncpy(preferred_ip, if_ip, sizeof(preferred_ip) - 1);
+                        preferred_ip[sizeof(preferred_ip) - 1] = '\0';
+                        break;
+                    }
+                }
+            }
+            
+            // If preferred interface found, use it
+            if(preferred_ip[0] != '\0') {
+                strncpy(actual_ip, preferred_ip, sizeof(actual_ip) - 1);
+                actual_ip[sizeof(actual_ip) - 1] = '\0';
+                detection_method = "preferred interface (SS_INTERFACE)";
+                freeifaddrs(ifaddrs_ptr);
+                goto ip_validated;
+            }
+            
+            // Second pass: Find first non-loopback IPv4 interface
+            for(ifa = ifaddrs_ptr; ifa != NULL; ifa = ifa->ifa_next) {
+                if(ifa->ifa_addr == NULL) continue;
+                if(ifa->ifa_addr->sa_family != AF_INET) continue;
+                
+                struct sockaddr_in *sin = (struct sockaddr_in*)ifa->ifa_addr;
+                char if_ip[INET_ADDRSTRLEN];
+                inet_ntop(AF_INET, &sin->sin_addr, if_ip, sizeof(if_ip));
+                
+                // Skip loopback and link-local addresses
+                if(strcmp(if_ip, "127.0.0.1") == 0 || strncmp(if_ip, "169.254.", 8) == 0) {
+                    continue;
+                }
+                
+                // Use first non-loopback IPv4 address found
+                strncpy(actual_ip, if_ip, sizeof(actual_ip) - 1);
+                actual_ip[sizeof(actual_ip) - 1] = '\0';
+                detection_method = "multi-interface detection (getifaddrs)";
+                freeifaddrs(ifaddrs_ptr);
+                goto ip_validated;
+            }
+            freeifaddrs(ifaddrs_ptr);
+        }
+        
+        // Strategy 5: Fallback to localhost (backwards compatibility for single-device setup)
+        strncpy(actual_ip, "127.0.0.1", sizeof(actual_ip) - 1);
+        actual_ip[sizeof(actual_ip) - 1] = '\0';
+        detection_method = "localhost fallback (single-device mode)";
     }
-ip_found:
+    
+ip_validated:
+    // Final validation
+    if(!is_valid_ip(actual_ip, ss.nm_ip)) {
+        log_message("SS", "ERROR: Invalid IP detected after all strategies: %s, using localhost", actual_ip);
+        strncpy(actual_ip, "127.0.0.1", sizeof(actual_ip) - 1);
+        actual_ip[sizeof(actual_ip) - 1] = '\0';
+        detection_method = "localhost (validation failed)";
+    }
+    
+    log_message("SS", "Detected IP: %s (method: %s)", actual_ip, detection_method);
 
     // Send registration with actual IP and ports
     Message msg;
@@ -2051,7 +2145,16 @@ ip_found:
     Message response;
     recv_complete_message(sock, &response);
 
-    log_message("SS", "Registered with Name Server successfully with IP: %s", actual_ip);
+    // Strategy 2: Name Server sends back the IP it's storing (for verification)
+    int ss_index;
+    char nm_stored_ip[INET_ADDRSTRLEN];
+    if(sscanf(response.data, "%d %s", &ss_index, nm_stored_ip) == 2) {
+        log_message("SS", "Registered with Name Server successfully. SS index: %d, NM stored IP: %s (we reported: %s)",
+                    ss_index, nm_stored_ip, actual_ip);
+        // Note: We could update our understanding here, but for now we trust NM's IP
+    } else {
+        log_message("SS", "Registered with Name Server successfully with IP: %s", actual_ip);
+    }
 
     // Scan storage directory for existing files
     DIR *dir = opendir(STORAGE_DIR);

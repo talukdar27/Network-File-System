@@ -165,4 +165,10 @@ const char* get_error_string(int error_code);
 void init_logging(const char *component);
 void cleanup_logging(const char *component);
 
+// Network helper functions
+int is_valid_ip(const char *ip, const char *nm_ip);
+int send_complete_message(int sock, const Message *msg);
+int recv_complete_message(int sock, Message *msg);
+void set_socket_timeout(int sock, int seconds);
+
 #endif

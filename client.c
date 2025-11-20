@@ -333,6 +333,67 @@ void init_client() {
     update_activity();
 }
 
+// Connect with retry logic (exponential backoff)
+// Returns socket fd on success, -1 on failure
+int connect_with_retry(const char *ip, int port, int max_retries, const char *server_name) {
+    int sock = -1;
+    struct sockaddr_in addr;
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    
+    if(inet_pton(AF_INET, ip, &addr.sin_addr) <= 0) {
+        printf("❌ Invalid IP address: %s\n", ip);
+        return -1;
+    }
+    
+    // Set timeout
+    struct timeval timeout;
+    timeout.tv_sec = 10;
+    timeout.tv_usec = 0;
+    
+    for(int attempt = 0; attempt < max_retries; attempt++) {
+        sock = socket(AF_INET, SOCK_STREAM, 0);
+        if(sock < 0) {
+            printf("❌ Failed to create socket: %s\n", strerror(errno));
+            return -1;
+        }
+        
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        
+        if(connect(sock, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+            return sock; // Success
+        }
+        
+        // Connection failed - close socket and retry
+        close(sock);
+        sock = -1;
+        
+        if(attempt < max_retries - 1) {
+            // Exponential backoff: 1s, 2s, 4s
+            int delay = 1 << attempt; // 1, 2, 4 seconds
+            if(server_name) {
+                printf("⚠️  Failed to connect to %s at %s:%d (attempt %d/%d), retrying in %d second(s)...\n",
+                       server_name, ip, port, attempt + 1, max_retries, delay);
+            }
+            sleep(delay);
+        }
+    }
+    
+    // All retries failed
+    if(server_name) {
+        printf("❌ Failed to connect to %s at %s:%d after %d attempts\n", server_name, ip, port, max_retries);
+        printf("   Error: %s\n", strerror(errno));
+        printf("   Possible causes:\n");
+        printf("   - %s is not running\n", server_name);
+        printf("   - Firewall is blocking port %d\n", port);
+        printf("   - Wrong IP address (check with: ifconfig)\n");
+        printf("   - Network connectivity issue\n");
+    }
+    
+    return -1;
+}
+
 int connect_to_nm() {
     // Check session timeout
     check_session_timeout();
@@ -340,24 +401,10 @@ int connect_to_nm() {
         return -1;
     }
 
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in nm_addr;
-    nm_addr.sin_family = AF_INET;
-    nm_addr.sin_port = htons(client.nm_port);
-    inet_pton(AF_INET, client.nm_ip, &nm_addr.sin_addr);
-
-    // Set timeout (increased for network connections)
-    struct timeval timeout;
-    timeout.tv_sec = 10;
-    timeout.tv_usec = 0;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-
-    if(connect(sock, (struct sockaddr*)&nm_addr, sizeof(nm_addr)) < 0) {
-        close(sock);
-        return -1;
+    int sock = connect_with_retry(client.nm_ip, client.nm_port, 3, "Name Server");
+    if(sock >= 0) {
+        update_activity();
     }
-    update_activity();
     return sock;
 }
 
@@ -507,23 +554,11 @@ void cmd_read(char *filename) {
     }
     close(sock);
 
-    printf("Connecting to Storage Server...\n");
+    printf("Connecting to Storage Server at %s:%d...\n", ss_ip, ss_port);
 
-    // Connect to SS
-    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
-    // Set timeout for Storage Server connection
-    struct timeval timeout;
-    timeout.tv_sec = 10;
-    timeout.tv_usec = 0;
-    setsockopt(ss_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(ss_sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    struct sockaddr_in ss_addr;
-    ss_addr.sin_family = AF_INET;
-    ss_addr.sin_port = htons(ss_port);
-    inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
-
-    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
-        printf("❌ Failed to connect to Storage Server\n");
+    // Connect to SS with retry logic
+    int ss_sock = connect_with_retry(ss_ip, ss_port, 2, "Storage Server");
+    if(ss_sock < 0) {
         return;
     }
 
@@ -623,40 +658,9 @@ void cmd_write(char *filename, int sentence_num) {
 
     printf("Connecting to Storage Server at %s:%d...\n", ss_ip, ss_port);
 
-    // Connect to SS
-    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    // Connect to SS with retry logic
+    int ss_sock = connect_with_retry(ss_ip, ss_port, 2, "Storage Server");
     if(ss_sock < 0) {
-        printf("❌ Failed to create socket: %s\n", strerror(errno));
-        close(sock);
-        return;
-    }
-    
-    // Set timeout for Storage Server connection
-    struct timeval timeout;
-    timeout.tv_sec = 10;
-    timeout.tv_usec = 0;
-    setsockopt(ss_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(ss_sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    
-    struct sockaddr_in ss_addr;
-    ss_addr.sin_family = AF_INET;
-    ss_addr.sin_port = htons(ss_port);
-    
-    if(inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr) <= 0) {
-        printf("❌ Invalid Storage Server IP address: %s\n", ss_ip);
-        close(ss_sock);
-        close(sock);
-        return;
-    }
-
-    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
-        printf("❌ Failed to connect to Storage Server at %s:%d\n", ss_ip, ss_port);
-        printf("   Error: %s\n", strerror(errno));
-        printf("   Possible causes:\n");
-        printf("   - Storage Server is not running\n");
-        printf("   - Firewall is blocking port %d\n", ss_port);
-        printf("   - Network connectivity issue\n");
-        close(ss_sock);
         close(sock);
         return;
     }
@@ -917,21 +921,10 @@ void cmd_stream(char *filename) {
     }
     close(sock);
 
-    // Connect to SS
-    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
-    // Set timeout for Storage Server connection
-    struct timeval timeout;
-    timeout.tv_sec = 10;
-    timeout.tv_usec = 0;
-    setsockopt(ss_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(ss_sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    struct sockaddr_in ss_addr;
-    ss_addr.sin_family = AF_INET;
-    ss_addr.sin_port = htons(ss_port);
-    inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
-
-    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
-        printf("Failed to connect to Storage Server\n");
+    // Connect to SS with retry logic
+    printf("Connecting to Storage Server at %s:%d...\n", ss_ip, ss_port);
+    int ss_sock = connect_with_retry(ss_ip, ss_port, 2, "Storage Server");
+    if(ss_sock < 0) {
         return;
     }
 
@@ -1204,14 +1197,10 @@ void cmd_undo(char *filename) {
     }
     close(sock);
 
-    // Connect to SS
-    int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in ss_addr;
-    ss_addr.sin_family = AF_INET;
-    ss_addr.sin_port = htons(ss_port);
-    inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
-
-    if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
+    // Connect to SS with retry logic
+    printf("Connecting to Storage Server at %s:%d...\n", ss_ip, ss_port);
+    int ss_sock = connect_with_retry(ss_ip, ss_port, 2, "Storage Server");
+    if(ss_sock >= 0) {
         // Clear and include folder path in message to SS if present
         memset(msg.data, 0, MAX_BUFFER_SIZE);
         if(folder_path[0] != '\0') {
@@ -1227,14 +1216,9 @@ void cmd_undo(char *filename) {
             printf("%s\n", response.data);
         } else {
             printf("❌ Connection lost\n");
-            close(ss_sock);
-            return;
         }
-    } else {
-        printf("❌ Failed to connect to Storage Server\n");
+        close(ss_sock);
     }
-
-    close(ss_sock);
 }
 
 void cmd_request_access(char *flag, char *filename) {

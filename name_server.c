@@ -1,5 +1,11 @@
 #include "common.h"
 #include <signal.h>
+#ifdef __APPLE__
+#include <ifaddrs.h>
+#elif __linux__
+#include <ifaddrs.h>
+#include <netdb.h>
+#endif
 
 // NM_PORT is now defined in common.h
 #define METADATA_FILE "nm_metadata.dat"
@@ -229,6 +235,35 @@ int send_complete_message(int sock, const Message *msg) {
     return total_sent;
 }
 
+// Validate IP address - returns 1 if valid, 0 otherwise
+// Rejects 0.0.0.0, invalid formats, and optionally NM's own IP
+int is_valid_ip(const char *ip, const char *nm_ip) {
+    if(!ip || strlen(ip) == 0) {
+        return 0;
+    }
+    
+    // Reject 0.0.0.0 (invalid binding address)
+    if(strcmp(ip, "0.0.0.0") == 0) {
+        return 0;
+    }
+    
+    // Validate IP format using inet_pton
+    struct sockaddr_in sa;
+    if(inet_pton(AF_INET, ip, &(sa.sin_addr)) != 1) {
+        return 0;
+    }
+    
+    // If nm_ip is provided and matches, reject (SS and NM on same device - use localhost instead)
+    if(nm_ip && strlen(nm_ip) > 0 && strcmp(ip, nm_ip) == 0) {
+        // Allow if both are localhost (single-device mode)
+        if(strcmp(ip, "127.0.0.1") != 0 && strcmp(ip, "::1") != 0) {
+            return 0;
+        }
+    }
+    
+    return 1;
+}
+
 // Set socket timeout for send and receive operations
 void set_socket_timeout(int sock, int seconds) {
     struct timeval timeout;
@@ -357,24 +392,98 @@ void handle_register_ss(int client_sock, Message *msg) {
     struct sockaddr_in addr;
     socklen_t addr_len = sizeof(addr);
     getpeername(client_sock, (struct sockaddr*)&addr, &addr_len);
-    char client_ip[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &addr.sin_addr, client_ip, sizeof(client_ip));
+    char connection_ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &addr.sin_addr, connection_ip, sizeof(connection_ip));
     int client_port = ntohs(addr.sin_port);
 
     StorageServerInfo *ss = &nm.storage_servers[nm.ss_count];
-    sscanf(msg->data, "%s %d %d", ss->ip, &ss->nm_port, &ss->client_port);
+    // Parse IP and ports from message (format: "IP nm_port client_port")
+    char reported_ip[INET_ADDRSTRLEN];
+    int parsed = sscanf(msg->data, "%s %d %d", reported_ip, &ss->nm_port, &ss->client_port);
+    if(parsed != 3) {
+        log_message("NM", "ERROR: Failed to parse Storage Server registration data: '%s'", msg->data);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+    
+    // Multi-strategy IP detection with priority order:
+    // 1. Environment variable override (highest priority)
+    // 2. Connection IP from Name Server (most reliable for NAT/VPN)
+    // 3. Reported IP from Storage Server (if valid)
+    // 4. Fallback to localhost (backwards compatibility)
+    
+    char final_ip[INET_ADDRSTRLEN];
+    const char *strategy_used = "unknown";
+    
+    // Strategy 1: Check environment variable override (highest priority)
+    char *env_ip = getenv("SS_IP");
+    if(env_ip && strlen(env_ip) > 0) {
+        strncpy(final_ip, env_ip, INET_ADDRSTRLEN - 1);
+        final_ip[INET_ADDRSTRLEN - 1] = '\0';
+        strategy_used = "SS_IP environment variable";
+        
+        // Validate the env var IP
+        if(!is_valid_ip(final_ip, NULL)) {
+            log_message("NM", "WARNING: SS_IP environment variable contains invalid IP: %s, falling back to connection IP", final_ip);
+            strategy_used = "connection IP (SS_IP invalid)";
+            strncpy(final_ip, connection_ip, INET_ADDRSTRLEN - 1);
+            final_ip[INET_ADDRSTRLEN - 1] = '\0';
+        }
+    } else {
+        // Strategy 2: Use connection IP (most reliable for NAT/VPN scenarios)
+        // This is the IP the Name Server actually sees from the connection
+        if(strcmp(connection_ip, "127.0.0.1") != 0 && strcmp(connection_ip, "::1") != 0 && 
+           strcmp(connection_ip, "0.0.0.0") != 0) {
+            strncpy(final_ip, connection_ip, INET_ADDRSTRLEN - 1);
+            final_ip[INET_ADDRSTRLEN - 1] = '\0';
+            strategy_used = "connection IP (getpeername)";
+        } else {
+            // Strategy 3: Use reported IP if it's valid and not localhost
+            if(strcmp(reported_ip, "127.0.0.1") != 0 && strcmp(reported_ip, "::1") != 0 && 
+               strcmp(reported_ip, "0.0.0.0") != 0 && is_valid_ip(reported_ip, NULL)) {
+                strncpy(final_ip, reported_ip, INET_ADDRSTRLEN - 1);
+                final_ip[INET_ADDRSTRLEN - 1] = '\0';
+                strategy_used = "reported IP from Storage Server";
+            } else {
+                // Strategy 4: Fallback to localhost (backwards compatibility for single-device setup)
+                strncpy(final_ip, "127.0.0.1", INET_ADDRSTRLEN - 1);
+                strategy_used = "localhost fallback (single-device mode)";
+            }
+        }
+    }
+    
+    // Final validation
+    if(!is_valid_ip(final_ip, NULL)) {
+        log_message("NM", "ERROR: Invalid IP detected after all strategies: %s, using localhost", final_ip);
+        strncpy(final_ip, "127.0.0.1", INET_ADDRSTRLEN - 1);
+        strategy_used = "localhost (validation failed)";
+    }
+    
+    // Store the validated IP
+    strncpy(ss->ip, final_ip, INET_ADDRSTRLEN - 1);
+    ss->ip[INET_ADDRSTRLEN - 1] = '\0';
+    
+    // Detect single-device mode (all IPs are localhost)
+    int single_device_mode = (strcmp(final_ip, "127.0.0.1") == 0 || strcmp(final_ip, "::1") == 0) &&
+                              (strcmp(connection_ip, "127.0.0.1") == 0 || strcmp(connection_ip, "::1") == 0);
+    if(single_device_mode && nm.ss_count == 0) {
+        log_message("NM", "Single-device mode detected: All components running on localhost (127.0.0.1)");
+    }
+    
     ss->is_active = 1;
     ss->num_paths = 0;
     ss->last_heartbeat = time(NULL); // Initialize heartbeat
 
-    log_message("NM", "Storage Server registered: %s:%d (connected from %s:%d, client_port: %d)",
-                ss->ip, ss->nm_port, client_ip, client_port, ss->client_port);
+    log_message("NM", "Storage Server registered: IP=%s (strategy: %s, reported=%s, connection=%s), nm_port=%d, client_port=%d%s",
+                ss->ip, strategy_used, reported_ip, connection_ip, ss->nm_port, ss->client_port,
+                single_device_mode ? " [single-device mode]" : "");
 
     Message response;
     memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
-    sprintf(response.data, "%d", nm.ss_count);
+    // Send back the IP we're storing (so SS can verify/update if needed)
+    sprintf(response.data, "%d %s", nm.ss_count, ss->ip);
     send_complete_message(client_sock, &response);
 
     nm.ss_count++;
@@ -544,6 +653,18 @@ void handle_create(int client_sock, Message *msg) {
     }
 
     int ss_idx = nm.file_count % nm.ss_count;
+    
+    // Validate SS index
+    if(ss_idx < 0 || ss_idx >= nm.ss_count) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Invalid storage server index");
+        send_complete_message(client_sock, &response);
+        log_message("NM", "CREATE failed: invalid SS index %d (ss_count=%d) - %s by %s (%s:%d)",
+                   ss_idx, nm.ss_count, msg->filename, msg->username, client_ip, client_port);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
 
     // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
     char actual_filename[MAX_FILENAME];
@@ -607,12 +728,15 @@ void handle_create(int client_sock, Message *msg) {
     save_metadata();
 
     // Forward to storage server - send actual filename
+    StorageServerInfo *ss = &nm.storage_servers[ss_idx];
+    log_message("NM", "Connecting to SS%d at %s:%d for CREATE %s", ss_idx, ss->ip, ss->nm_port, actual_filename);
+    
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
     set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
-    ss_addr.sin_port = htons(nm.storage_servers[ss_idx].nm_port);
-    inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+    ss_addr.sin_port = htons(ss->nm_port);
+    inet_pton(AF_INET, ss->ip, &ss_addr.sin_addr);
 
     if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
         // Create message with actual filename and folder path info
@@ -631,14 +755,21 @@ void handle_create(int client_sock, Message *msg) {
             int recv_bytes = recv_complete_message(ss_sock, &response);
             if(recv_bytes <= 0) {
                 log_message("NM", "Failed to receive CREATE response from SS%d: %s", ss_idx, recv_bytes == 0 ? "Connection closed" : strerror(errno));
+                memset(&response, 0, sizeof(Message)); // Re-initialize
                 response.operation = OP_ERROR;
                 response.error_code = ERR_SERVER_ERROR;
                 strcpy(response.data, "Storage server connection lost");
+            } else if(response.error_code == ERR_SUCCESS) {
+                // Ensure response.data is properly set (forward SS response but ensure it's valid)
+                if(response.data[0] == '\0') {
+                    strcpy(response.data, "File Created Successfully!");
+                }
             }
         }
         close(ss_sock);
     } else {
-        log_message("NM", "Failed to connect to SS%d at %s:%d: %s", ss_idx, nm.storage_servers[ss_idx].ip, nm.storage_servers[ss_idx].nm_port, strerror(errno));
+        log_message("NM", "Failed to connect to SS%d at %s:%d for CREATE: %s", ss_idx, nm.storage_servers[ss_idx].ip, nm.storage_servers[ss_idx].nm_port, strerror(errno));
+        memset(&response, 0, sizeof(Message)); // Re-initialize
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to connect to storage server");
@@ -646,9 +777,14 @@ void handle_create(int client_sock, Message *msg) {
 
     send_complete_message(client_sock, &response);
 
-    log_message("NM", "File created: %s by %s (%s:%d) on SS%d (%s:%d)",
-                msg->filename, msg->username, client_ip, client_port,
-                ss_idx, nm.storage_servers[ss_idx].ip, nm.storage_servers[ss_idx].client_port);
+    // Log with verification of SS info
+    if(ss_idx >= 0 && ss_idx < nm.ss_count) {
+        log_message("NM", "File created: %s by %s (%s:%d) on SS%d (IP=%s, client_port=%d)",
+                    msg->filename, msg->username, client_ip, client_port,
+                    ss_idx, nm.storage_servers[ss_idx].ip, nm.storage_servers[ss_idx].client_port);
+    } else {
+        log_message("NM", "ERROR: Invalid ss_idx %d for file %s (ss_count=%d)", ss_idx, msg->filename, nm.ss_count);
+    }
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -694,16 +830,32 @@ void handle_delete(int client_sock, Message *msg) {
     }
 
     int ss_idx = file->ss_index;
+    
+    // Validate SS index
+    if(ss_idx < 0 || ss_idx >= nm.ss_count) {
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Invalid storage server index");
+        send_complete_message(client_sock, &response);
+        log_message("NM", "DELETE failed: invalid SS index %d (ss_count=%d) - %s by %s (%s:%d)",
+                   ss_idx, nm.ss_count, msg->filename, msg->username, client_ip, client_port);
+        pthread_mutex_unlock(&nm.lock);
+        return;
+    }
+    
     char filename_copy[MAX_FILENAME];
     strcpy(filename_copy, msg->filename);
 
     // Forward delete to storage server
+    StorageServerInfo *ss = &nm.storage_servers[ss_idx];
+    log_message("NM", "Connecting to SS%d at %s:%d for DELETE %s", ss_idx, ss->ip, ss->client_port, filename_copy);
+    
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
     set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
-    ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
-    inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
+    ss_addr.sin_port = htons(ss->client_port);
+    inet_pton(AF_INET, ss->ip, &ss_addr.sin_addr);
 
     if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
         if(send_complete_message(ss_sock, msg) < 0) {
@@ -748,7 +900,7 @@ void handle_delete(int client_sock, Message *msg) {
 
             log_message("NM", "File deleted: %s by %s (%s:%d) from SS%d (%s:%d)",
                         filename_copy, msg->username, client_ip, client_port,
-                        ss_idx, nm.storage_servers[ss_idx].ip, nm.storage_servers[ss_idx].client_port);
+                        ss_idx, ss->ip, ss->client_port);
 
             response.operation = OP_ACK;
             response.error_code = ERR_SUCCESS;
@@ -2789,6 +2941,19 @@ void* handle_client(void *arg) {
 
                         // Send SS info to client (include folder path if present)
                         StorageServerInfo *ss = &nm.storage_servers[nm.files[idx].ss_index];
+                        
+                        // Verify SS index is valid
+                        if(nm.files[idx].ss_index < 0 || nm.files[idx].ss_index >= nm.ss_count) {
+                            log_message("NM", "ERROR: Invalid SS index %d for file %s (ss_count=%d)", 
+                                       nm.files[idx].ss_index, msg.filename, nm.ss_count);
+                            response.operation = OP_ERROR;
+                            response.error_code = ERR_SERVER_ERROR;
+                            strcpy(response.data, "Invalid storage server index");
+                            send_complete_message(client_sock, &response);
+                            pthread_mutex_unlock(&nm.lock);
+                            break;
+                        }
+                        
                         response.operation = OP_ACK;
                         response.error_code = ERR_SUCCESS;
                         if(nm.files[idx].folder_path[0] != '\0') {
@@ -2796,6 +2961,9 @@ void* handle_client(void *arg) {
                         } else {
                             sprintf(response.data, "%s %d", ss->ip, ss->client_port);
                         }
+                        
+                        log_message("NM", "Sending SS info to client for %s: IP=%s, port=%d (ss_idx=%d)",
+                                   msg.filename, ss->ip, ss->client_port, nm.files[idx].ss_index);
                         send_complete_message(client_sock, &response);
 
                         // Update last accessed
@@ -2874,6 +3042,16 @@ void* handle_client(void *arg) {
                         }
 
                         StorageServerInfo *ss = &nm.storage_servers[ss_idx];
+                        // Verify SS index is valid
+                        if(ss_idx < 0 || ss_idx >= nm.ss_count) {
+                            log_message("NM", "ERROR: Invalid SS index %d for file %s (ss_count=%d)", ss_idx, msg.filename, nm.ss_count);
+                            response.operation = OP_ERROR;
+                            response.error_code = ERR_SERVER_ERROR;
+                            strcpy(response.data, "Invalid storage server index");
+                            send_complete_message(client_sock, &response);
+                            pthread_mutex_unlock(&nm.lock);
+                            break;
+                        }
                         response.operation = OP_ACK;
                         response.error_code = ERR_SUCCESS;
                         if(nm.files[idx].folder_path[0] != '\0') {
@@ -2881,6 +3059,7 @@ void* handle_client(void *arg) {
                         } else {
                             sprintf(response.data, "%s %d", ss->ip, ss->client_port);
                         }
+                        log_message("NM", "Sending SS info to client for %s: IP=%s, port=%d", msg.filename, ss->ip, ss->client_port);
                         send_complete_message(client_sock, &response);
 
                         // Update metadata immediately
