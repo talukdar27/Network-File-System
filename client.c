@@ -320,9 +320,17 @@ void init_client() {
     }
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize response
     int bytes = recv_complete_message(sock, &response);
     if(bytes <= 0) {
         printf("❌ No response from Name Server: %s\n", bytes == 0 ? "Connection closed" : strerror(errno));
+        close(sock);
+        exit(1);
+    }
+
+    // Validate registration response
+    if(response.operation != OP_ACK && response.error_code != ERR_SUCCESS) {
+        printf("❌ Registration failed: %s\n", response.data[0] != '\0' ? response.data : get_error_string(response.error_code));
         close(sock);
         exit(1);
     }

@@ -546,8 +546,10 @@ void handle_register_client(int client_sock, Message *msg) {
     save_clients();
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
+    strcpy(response.data, "Registration successful"); // Set clear success message
     send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
