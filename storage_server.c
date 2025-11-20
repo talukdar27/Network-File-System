@@ -466,11 +466,12 @@ void handle_write(int client_sock, Message *msg) {
     // Allow writing to existing sentences: sentence_num < sentence_count
     // Allow appending new sentence: sentence_num == sentence_count
     // Reject skipping sentences: sentence_num > sentence_count
-    if(msg->sentence_num > sentence_count) {
+    // Special case: sentence_num == 0 and sentence_count == 0 is valid (writing first sentence to empty file)
+    if(msg->sentence_num < 0 || msg->sentence_num > sentence_count) {
         free(sentences);
         response.operation = OP_ERROR;
         response.error_code = ERR_INDEX_OUT_OF_RANGE;
-        strcpy(response.data, "Sentence index out of range");
+        sprintf(response.data, "Sentence index out of range (file has %d sentences, requested %d)", sentence_count, msg->sentence_num);
         send(client_sock, &response, sizeof(Message), 0);
 
         // Release lock and clear client association

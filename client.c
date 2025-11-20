@@ -464,7 +464,11 @@ void cmd_write(char *filename, int sentence_num) {
     bytes = recv(ss_sock, &response, sizeof(Message), 0);
 
     if(bytes <= 0 || response.error_code != ERR_SUCCESS) {
-        printf("❌ Error: %s\n", bytes <= 0 ? "Connection lost" : get_error_string(response.error_code));
+        if(bytes > 0 && response.data[0] != '\0') {
+            printf("❌ Error: %s\n", response.data);
+        } else {
+            printf("❌ Error: %s\n", bytes <= 0 ? "Connection lost" : get_error_string(response.error_code));
+        }
         close(ss_sock);
         close(sock);
         return;
