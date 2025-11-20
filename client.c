@@ -269,7 +269,8 @@ void cmd_create(char *filename) {
         return;
     }
 
-    if(response.error_code == ERR_SUCCESS) {
+    // Check for success: OP_ACK indicates success, or error_code == ERR_SUCCESS
+    if(response.operation == OP_ACK || response.error_code == ERR_SUCCESS) {
         printf("✓ %s\n", response.data);
     } else {
         // Show server's error message if available, otherwise use error code string
