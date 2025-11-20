@@ -127,8 +127,11 @@ void get_client_ip_from_socket(int sock, char *client_ip, size_t ip_len) {
 }
 
 // Receive a complete Message structure - handles partial receives over network
-// Returns number of bytes received, or -1 on error
+// Returns number of bytes received, or -1 on error, 0 on connection closed
 int recv_complete_message(int sock, Message *msg) {
+    // Initialize message to avoid garbage values
+    memset(msg, 0, sizeof(Message));
+    
     size_t total_received = 0;
     char *buffer = (char*)msg;
     
@@ -137,13 +140,40 @@ int recv_complete_message(int sock, Message *msg) {
         
         if(bytes <= 0) {
             // Connection closed or error
-            return bytes;
+            if(bytes == 0) {
+                return 0; // Connection closed gracefully
+            }
+            return -1; // Error occurred
         }
         
         total_received += bytes;
     }
     
     return total_received;
+}
+
+// Send a complete Message structure - handles partial sends over network
+// Returns number of bytes sent, or -1 on error
+int send_complete_message(int sock, const Message *msg) {
+    size_t total_sent = 0;
+    const char *buffer = (const char*)msg;
+    
+    while(total_sent < sizeof(Message)) {
+        int bytes = send(sock, buffer + total_sent, sizeof(Message) - total_sent, 0);
+        
+        if(bytes < 0) {
+            // Error occurred
+            if(errno == EAGAIN || errno == EWOULDBLOCK) {
+                // Would block - this shouldn't happen with blocking socket, but handle it
+                continue;
+            }
+            return -1; // Error occurred
+        }
+        
+        total_sent += bytes;
+    }
+    
+    return total_sent;
 }
 
 void init_client() {
@@ -228,15 +258,16 @@ void init_client() {
     // The actual connection port is detected by the server via getpeername()
     sprintf(msg.data, "%s 9999", client_ip);  // Use actual client IP instead of 127.0.0.1
 
-    if(send(sock, &msg, sizeof(Message), 0) < 0) {
+    if(send_complete_message(sock, &msg) < 0) {
         printf("❌ Failed to register with Name Server: %s\n", strerror(errno));
         close(sock);
         exit(1);
     }
 
     Message response;
-    if(recv(sock, &response, sizeof(Message), 0) <= 0) {
-        printf("❌ No response from Name Server: %s\n", strerror(errno));
+    int bytes = recv_complete_message(sock, &response);
+    if(bytes <= 0) {
+        printf("❌ No response from Name Server: %s\n", bytes == 0 ? "Connection closed" : strerror(errno));
         close(sock);
         exit(1);
     }
@@ -293,7 +324,11 @@ void cmd_view(char *args) {
     // Check for -l flag (can be standalone, part of -al, or part of -la)
     if(strstr(args, "-l") || strstr(args, "-al") || strstr(args, "-la")) msg.flags |= 2;
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -339,7 +374,8 @@ void cmd_create(char *filename) {
     }
 
     Message response;
-    if(recv(sock, &response, sizeof(Message), 0) <= 0) {
+    int bytes = recv_complete_message(sock, &response);
+    if(bytes <= 0) {
         printf("❌ Connection lost or timeout\n");
         close(sock);
         return;
@@ -381,10 +417,14 @@ void cmd_read(char *filename) {
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
-    int bytes = recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
 
     if(bytes <= 0) {
         printf("❌ Connection lost or timeout\n");
@@ -403,7 +443,11 @@ void cmd_read(char *filename) {
     int ss_port;
     char folder_path[MAX_PATH_LENGTH] = "";
     if(sscanf(response.data, "%s %d %s", ss_ip, &ss_port, folder_path) < 2) {
-        sscanf(response.data, "%s %d", ss_ip, &ss_port); // Backward compatible
+        if(sscanf(response.data, "%s %d", ss_ip, &ss_port) < 2) {
+            printf("❌ Error: Invalid response from Name Server\n");
+            close(sock);
+            return;
+        }
     }
     close(sock);
 
@@ -436,8 +480,13 @@ void cmd_read(char *filename) {
     if(folder_path[0] != '\0') {
         strcpy(msg.data, folder_path);
     }
-    send(ss_sock, &msg, sizeof(Message), 0);
-    int ss_bytes = recv(ss_sock, &response, sizeof(Message), 0);
+    if(send_complete_message(ss_sock, &msg) < 0) {
+        printf("❌ Failed to send request to Storage Server: %s\n", strerror(errno));
+        close(ss_sock);
+        return;
+    }
+    
+    int ss_bytes = recv_complete_message(ss_sock, &response);
 
     if(ss_bytes <= 0) {
         printf("❌ Error: Connection lost or timeout\n");
@@ -481,10 +530,14 @@ void cmd_write(char *filename, int sentence_num) {
     strcpy(msg.filename, filename);
     msg.sentence_num = sentence_num;
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
-    int bytes = recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
 
     if(bytes <= 0) {
         printf("❌ Connection lost or timeout\n");
@@ -506,17 +559,41 @@ void cmd_write(char *filename, int sentence_num) {
         sscanf(response.data, "%s %d", ss_ip, &ss_port); // Backward compatible
     }
 
-    printf("Connecting to Storage Server...\n");
+    printf("Connecting to Storage Server at %s:%d...\n", ss_ip, ss_port);
 
     // Connect to SS
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    if(ss_sock < 0) {
+        printf("❌ Failed to create socket: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
+    
+    // Set timeout for Storage Server connection
+    struct timeval timeout;
+    timeout.tv_sec = 10;
+    timeout.tv_usec = 0;
+    setsockopt(ss_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(ss_sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(ss_port);
-    inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr);
+    
+    if(inet_pton(AF_INET, ss_ip, &ss_addr.sin_addr) <= 0) {
+        printf("❌ Invalid Storage Server IP address: %s\n", ss_ip);
+        close(ss_sock);
+        close(sock);
+        return;
+    }
 
     if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
-        printf("❌ Failed to connect to Storage Server\n");
+        printf("❌ Failed to connect to Storage Server at %s:%d\n", ss_ip, ss_port);
+        printf("   Error: %s\n", strerror(errno));
+        printf("   Possible causes:\n");
+        printf("   - Storage Server is not running\n");
+        printf("   - Firewall is blocking port %d\n", ss_port);
+        printf("   - Network connectivity issue\n");
         close(ss_sock);
         close(sock);
         return;
@@ -537,8 +614,14 @@ void cmd_write(char *filename, int sentence_num) {
     if(folder_path[0] != '\0') {
         strcpy(msg.data, folder_path);
     }
-    send(ss_sock, &msg, sizeof(Message), 0);
-    bytes = recv(ss_sock, &response, sizeof(Message), 0);
+    if(send_complete_message(ss_sock, &msg) < 0) {
+        printf("❌ Failed to send request to Storage Server: %s\n", strerror(errno));
+        close(ss_sock);
+        close(sock);
+        return;
+    }
+    
+    bytes = recv_complete_message(ss_sock, &response);
 
     if(bytes <= 0 || response.error_code != ERR_SUCCESS) {
         if(bytes > 0 && response.data[0] != '\0') {
@@ -569,7 +652,9 @@ void cmd_write(char *filename, int sentence_num) {
             Message end_msg;
             memset(&end_msg, 0, sizeof(Message));  // Clear the message structure
             strcpy(end_msg.data, "ETIRW");
-            send(ss_sock, &end_msg, sizeof(Message), 0);
+            if(send_complete_message(ss_sock, &end_msg) < 0) {
+                printf("❌ Failed to send ETIRW: %s\n", strerror(errno));
+            }
             break;
         }
 
@@ -601,12 +686,12 @@ void cmd_write(char *filename, int sentence_num) {
             memset(&update, 0, sizeof(Message));  // Clear the message structure
             strcpy(update.data, line); // Send full line including spaces
 
-            if(send(ss_sock, &update, sizeof(Message), 0) < 0) {
+            if(send_complete_message(ss_sock, &update) < 0) {
                 printf("❌ Connection lost\n");
                 break;
             }
 
-            bytes = recv(ss_sock, &response, sizeof(Message), 0);
+            bytes = recv_complete_message(ss_sock, &response);
             if(bytes <= 0) {
                 printf("❌ Connection lost\n");
                 break;
@@ -637,7 +722,7 @@ void cmd_write(char *filename, int sentence_num) {
     tv.tv_usec = 0;
     setsockopt(ss_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-    bytes = recv(ss_sock, &response, sizeof(Message), 0);
+    bytes = recv_complete_message(ss_sock, &response);
 
     if(bytes > 0) {
         if(response.error_code == ERR_SUCCESS) {
@@ -668,7 +753,11 @@ void cmd_delete(char *filename) {
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -700,7 +789,11 @@ void cmd_info(char *filename) {
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -732,7 +825,11 @@ void cmd_stream(char *filename) {
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -778,7 +875,7 @@ void cmd_stream(char *filename) {
 
     // Receive and display words one by one
     while(1) {
-        int bytes = recv(ss_sock, &response, sizeof(Message), 0);
+        int bytes = recv_complete_message(ss_sock, &response);
 
         if(bytes <= 0) {
             printf("\n❌ Error: Storage server disconnected during streaming\n");
@@ -813,7 +910,11 @@ void cmd_list_users() {
     msg.operation = OP_LIST_USERS;
     strcpy(msg.username, client.username);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -848,7 +949,11 @@ void cmd_add_access(char *flag, char *filename, char *username) {
     int permission = (strcmp(flag, "-W") == 0) ? ACCESS_WRITE : ACCESS_READ;
     sprintf(msg.data, "%s %d", username, permission);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -881,7 +986,11 @@ void cmd_rem_access(char *filename, char *username) {
     strcpy(msg.filename, filename);
     strcpy(msg.data, username);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -997,7 +1106,11 @@ void cmd_undo(char *filename) {
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1036,9 +1149,21 @@ void cmd_undo(char *filename) {
         if(folder_path[0] != '\0') {
             strcpy(msg.data, folder_path);
         }
-        send(ss_sock, &msg, sizeof(Message), 0);
-        recv(ss_sock, &response, sizeof(Message), 0);
-        printf("%s\n", response.data);
+        if(send_complete_message(ss_sock, &msg) < 0) {
+            printf("❌ Failed to send request: %s\n", strerror(errno));
+            close(ss_sock);
+            return;
+        }
+        int bytes = recv_complete_message(ss_sock, &response);
+        if(bytes > 0) {
+            printf("%s\n", response.data);
+        } else {
+            printf("❌ Connection lost\n");
+            close(ss_sock);
+            return;
+        }
+    } else {
+        printf("❌ Failed to connect to Storage Server\n");
     }
 
     close(ss_sock);
@@ -1057,7 +1182,11 @@ void cmd_request_access(char *flag, char *filename) {
     strcpy(msg.filename, filename);
     strcpy(msg.data, flag); // Store flag (-R or -W)
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1088,7 +1217,11 @@ void cmd_list_requests() {
     msg.operation = OP_LIST_REQUESTS;
     strcpy(msg.username, client.username);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1120,7 +1253,11 @@ void cmd_approve_request(char *filename, char *requester) {
     strcpy(msg.username, client.username);
     sprintf(msg.data, "%s %s", filename, requester);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1152,7 +1289,11 @@ void cmd_reject_request(char *filename, char *requester) {
     strcpy(msg.username, client.username);
     sprintf(msg.data, "%s %s", filename, requester);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1185,7 +1326,11 @@ void cmd_checkpoint(char *filename, char *tag) {
     strcpy(msg.filename, filename);
     strcpy(msg.data, tag);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1218,7 +1363,11 @@ void cmd_view_checkpoint(char *filename, char *tag) {
     strcpy(msg.filename, filename);
     strcpy(msg.data, tag);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1251,7 +1400,11 @@ void cmd_revert(char *filename, char *tag) {
     strcpy(msg.filename, filename);
     strcpy(msg.data, tag);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1283,7 +1436,11 @@ void cmd_list_checkpoints(char *filename) {
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1315,7 +1472,11 @@ void cmd_create_folder(char *foldername) {
     strcpy(msg.username, client.username);
     strcpy(msg.data, foldername);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1348,7 +1509,11 @@ void cmd_move(char *filename, char *foldername) {
     strcpy(msg.filename, filename);
     strcpy(msg.data, foldername);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1380,7 +1545,11 @@ void cmd_view_folder(char *foldername) {
     strcpy(msg.username, client.username);
     strcpy(msg.data, foldername);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
@@ -1412,7 +1581,11 @@ void cmd_get_editors(char *filename) {
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
 
-    send(sock, &msg, sizeof(Message), 0);
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
+        close(sock);
+        return;
+    }
 
     Message response;
     int bytes = recv_complete_message(sock, &response);
