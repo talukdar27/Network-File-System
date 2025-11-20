@@ -126,6 +126,26 @@ void get_client_ip_from_socket(int sock, char *client_ip, size_t ip_len) {
     }
 }
 
+// Receive a complete Message structure - handles partial receives over network
+// Returns number of bytes received, or -1 on error
+int recv_complete_message(int sock, Message *msg) {
+    size_t total_received = 0;
+    char *buffer = (char*)msg;
+    
+    while(total_received < sizeof(Message)) {
+        int bytes = recv(sock, buffer + total_received, sizeof(Message) - total_received, 0);
+        
+        if(bytes <= 0) {
+            // Connection closed or error
+            return bytes;
+        }
+        
+        total_received += bytes;
+    }
+    
+    return total_received;
+}
+
 void init_client() {
     printf("Enter your username: ");
     fgets(client.username, MAX_USERNAME, stdin);
@@ -276,7 +296,13 @@ void cmd_view(char *args) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s", response.data);
@@ -645,7 +671,13 @@ void cmd_delete(char *filename) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -671,7 +703,13 @@ void cmd_info(char *filename) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s", response.data);
@@ -697,7 +735,13 @@ void cmd_stream(char *filename) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code != ERR_SUCCESS) {
         printf("Error: %s\n", get_error_string(response.error_code));
@@ -772,7 +816,13 @@ void cmd_list_users() {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s", response.data);
@@ -801,7 +851,13 @@ void cmd_add_access(char *flag, char *filename, char *username) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -828,7 +884,13 @@ void cmd_rem_access(char *filename, char *username) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -938,7 +1000,13 @@ void cmd_undo(char *filename) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code != ERR_SUCCESS) {
         printf("Error: %s\n", get_error_string(response.error_code));
@@ -992,7 +1060,13 @@ void cmd_request_access(char *flag, char *filename) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -1017,7 +1091,13 @@ void cmd_list_requests() {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s", response.data);
@@ -1043,7 +1123,13 @@ void cmd_approve_request(char *filename, char *requester) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -1069,7 +1155,13 @@ void cmd_reject_request(char *filename, char *requester) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -1096,7 +1188,13 @@ void cmd_checkpoint(char *filename, char *tag) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -1123,7 +1221,13 @@ void cmd_view_checkpoint(char *filename, char *tag) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -1150,7 +1254,13 @@ void cmd_revert(char *filename, char *tag) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -1176,7 +1286,13 @@ void cmd_list_checkpoints(char *filename) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s", response.data);
@@ -1202,7 +1318,13 @@ void cmd_create_folder(char *foldername) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -1229,7 +1351,13 @@ void cmd_move(char *filename, char *foldername) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s\n", response.data);
@@ -1255,7 +1383,13 @@ void cmd_view_folder(char *foldername) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s", response.data);
@@ -1281,7 +1415,13 @@ void cmd_get_editors(char *filename) {
     send(sock, &msg, sizeof(Message), 0);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    int bytes = recv_complete_message(sock, &response);
+    
+    if(bytes <= 0) {
+        printf("❌ Connection lost or timeout\n");
+        close(sock);
+        return;
+    }
 
     if(response.error_code == ERR_SUCCESS) {
         printf("%s", response.data);
