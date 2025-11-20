@@ -363,12 +363,13 @@ void cmd_create(char *filename) {
     }
 
     Message msg;
+    memset(&msg, 0, sizeof(Message)); // Initialize message
     msg.operation = OP_CREATE;
     strcpy(msg.username, client.username);
     strcpy(msg.filename, filename);
 
-    if(send(sock, &msg, sizeof(Message), 0) < 0) {
-        printf("❌ Failed to send request\n");
+    if(send_complete_message(sock, &msg) < 0) {
+        printf("❌ Failed to send request: %s\n", strerror(errno));
         close(sock);
         return;
     }

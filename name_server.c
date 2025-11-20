@@ -312,6 +312,7 @@ void handle_register_ss(int client_sock, Message *msg) {
                 ss->ip, ss->nm_port, client_ip, client_port, ss->client_port);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     sprintf(response.data, "%d", nm.ss_count);
@@ -352,6 +353,7 @@ void handle_register_client(int client_sock, Message *msg) {
         // New user - add to registry
         if(nm.client_count >= MAX_CLIENTS) {
             Message response;
+            memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
             response.operation = OP_ERROR;
             response.error_code = ERR_SERVER_ERROR;
             strcpy(response.data, "Maximum clients limit reached");
@@ -394,6 +396,7 @@ void handle_create(int client_sock, Message *msg) {
     int client_port = ntohs(addr.sin_port);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Check if this is an existing file report from SS
     int is_existing_file = (strstr(msg->data, "EXISTING_FILE") != NULL);
@@ -461,6 +464,7 @@ void handle_create(int client_sock, Message *msg) {
     if(trie_search(nm.file_trie, msg->filename) != -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_EXISTS;
+        strcpy(response.data, "File already exists");
         send(client_sock, &response, sizeof(Message), 0);
         log_message("NM", "CREATE failed: file exists - %s by %s (%s:%d)",
                     msg->filename, msg->username, client_ip, client_port);
@@ -583,11 +587,13 @@ void handle_delete(int client_sock, Message *msg) {
     int client_port = ntohs(addr.sin_port);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         log_message("NM", "DELETE failed: file not found - %s by %s (%s:%d)",
@@ -844,11 +850,13 @@ void handle_info(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -857,6 +865,7 @@ void handle_info(int client_sock, Message *msg) {
     if(!check_permission(msg->filename, msg->username, ACCESS_READ)) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Permission denied");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -904,11 +913,13 @@ void handle_add_access(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -919,6 +930,7 @@ void handle_add_access(int client_sock, Message *msg) {
     if(strcmp(file->owner, msg->username) != 0) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Permission denied");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -963,11 +975,13 @@ void handle_rem_access(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -978,6 +992,7 @@ void handle_rem_access(int client_sock, Message *msg) {
     if(strcmp(file->owner, msg->username) != 0) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
+        strcpy(response.data, "Permission denied");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
         return;
@@ -1038,6 +1053,7 @@ void handle_request_access(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
@@ -1184,6 +1200,7 @@ void handle_approve_request(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse filename and requester from msg->data
     char filename[MAX_FILENAME];
@@ -1287,6 +1304,7 @@ void handle_reject_request(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse filename and requester from msg->data
     char filename[MAX_FILENAME];
@@ -1361,11 +1379,13 @@ void handle_checkpoint(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
@@ -1468,11 +1488,13 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
@@ -1549,11 +1571,13 @@ void handle_revert(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
@@ -1644,11 +1668,13 @@ void handle_list_checkpoints(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     int idx = trie_search(nm.file_trie, msg->filename);
 
     if(idx == -1) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         pthread_mutex_unlock(&nm.lock);
@@ -1698,6 +1724,7 @@ void handle_create_folder(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse folder path from msg->data or msg->filename
     char folder_path[MAX_PATH_LENGTH];
@@ -1781,6 +1808,7 @@ void handle_move(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse folder path from filename if present (e.g., "folder/file.txt" or "folder/subfolder/file.txt")
     char actual_filename[MAX_FILENAME];
@@ -1905,6 +1933,7 @@ void handle_view_folder(int client_sock, Message *msg) {
     pthread_mutex_lock(&nm.lock);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse folder path from msg->data or msg->filename
     char folder_path[MAX_PATH_LENGTH];
@@ -2196,6 +2225,7 @@ static int stream_command_output(FILE *cmd_fp, int client_sock) {
     char line[512];
     int line_count = 0;
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     response.operation = OP_ACK;
 

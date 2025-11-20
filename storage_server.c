@@ -183,6 +183,7 @@ void handle_create(int client_sock, Message *msg) {
     }
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     FILE *fp = fopen(filepath, "w");
     if(fp) {
@@ -216,12 +217,14 @@ void handle_read(int client_sock, Message *msg) {
                 msg->filename, msg->data, filepath);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     FILE *fp = fopen(filepath, "r");
     if(!fp) {
         log_message("SS", "File not found at path: %s (errno: %d)", filepath, errno);
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         return;
     }
@@ -372,6 +375,7 @@ void handle_write(int client_sock, Message *msg) {
     log_message("SS", "File path determined: %s", filepath);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Lock the sentence and update editor info
     log_message("SS", "Getting sentence lock...");
@@ -1106,6 +1110,7 @@ void handle_delete(int client_sock, Message *msg) {
     }
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     if(remove(filepath) == 0) {
         // Also remove undo file
@@ -1138,8 +1143,10 @@ void handle_stream(int client_sock, Message *msg) {
     FILE *fp = fopen(filepath, "r");
     if(!fp) {
         Message response;
+        memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
+        strcpy(response.data, "File not found");
         send(client_sock, &response, sizeof(Message), 0);
         return;
     }
@@ -1172,6 +1179,7 @@ void handle_stream(int client_sock, Message *msg) {
         if(word_len > 0) {
             // Send word
             Message response;
+            memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
             response.operation = OP_ACK;
             response.error_code = ERR_SUCCESS;
             strncpy(response.data, word, MAX_BUFFER_SIZE - 1);
@@ -1188,6 +1196,7 @@ void handle_stream(int client_sock, Message *msg) {
 
     // Send end marker
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, "STREAM_END");
@@ -1208,6 +1217,7 @@ void handle_undo(int client_sock, Message *msg) {
     sprintf(undo_path, "%s%s", filepath, UNDO_SUFFIX);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     FILE *fp = fopen(undo_path, "r");
     if(!fp) {
@@ -1247,6 +1257,7 @@ void handle_exec_request(int client_sock, Message *msg) {
     get_file_path(msg->filename, filepath);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     FILE *fp = fopen(filepath, "r");
     if(!fp) {
@@ -1275,6 +1286,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
     get_file_path(msg->filename, filepath);
 
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse checkpoint tag from msg->data
     char checkpoint_tag[MAX_FILENAME];
@@ -1326,6 +1338,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
 void handle_view_checkpoint(int client_sock, Message *msg) {
     // Checkpoint path doesn't use folder - checkpoints are stored separately
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse checkpoint tag from msg->data
     char checkpoint_tag[MAX_FILENAME];
@@ -1361,6 +1374,7 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
 void handle_revert(int client_sock, Message *msg) {
     char filepath[MAX_PATH_LENGTH];
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse folder path and checkpoint tag from msg->data
     // Format: "FOLDER|folder_path|TAG|checkpoint_tag" or "FOLDER||TAG|checkpoint_tag"
@@ -1451,6 +1465,7 @@ void handle_revert(int client_sock, Message *msg) {
 
 void handle_create_folder(int client_sock, Message *msg) {
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse folder path from msg->data
     char folder_path[MAX_PATH_LENGTH];
@@ -1482,6 +1497,7 @@ void handle_create_folder(int client_sock, Message *msg) {
 
 void handle_move_file(int client_sock, Message *msg) {
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse old and new folder paths from msg->data
     // Format: "OLD_FOLDER|old_path|NEW_FOLDER|new_path" or just "new_path" (backward compat)
@@ -1566,6 +1582,7 @@ void handle_move_file(int client_sock, Message *msg) {
 
 void handle_sync_file(int client_sock, Message *msg) {
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
 
     // Parse folder path and content from msg->data
     // Format: "FOLDER|folder_path|CONTENT|file_content" or just file_content
@@ -1613,6 +1630,7 @@ void handle_sync_file(int client_sock, Message *msg) {
 
 void handle_get_file_list(int client_sock, Message *msg) {
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     char result[MAX_BUFFER_SIZE] = "";
     int count = 0;
 
@@ -1668,6 +1686,7 @@ void* send_heartbeat(void *arg) {
 
 void handle_get_editors(int client_sock, Message *msg) {
     Message response;
+    memset(&response, 0, sizeof(Message)); // Initialize to avoid garbage values
     char result[MAX_BUFFER_SIZE] = "";
     int found = 0;
 
