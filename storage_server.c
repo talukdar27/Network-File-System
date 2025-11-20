@@ -624,10 +624,10 @@ void handle_write(int client_sock, Message *msg) {
         strncpy(trimmed_data, update.data, MAX_BUFFER_SIZE - 1);
         trimmed_data[MAX_BUFFER_SIZE - 1] = '\0';
         // Remove trailing whitespace
-        int len = strlen(trimmed_data);
-        while(len > 0 && (trimmed_data[len-1] == ' ' || trimmed_data[len-1] == '\t' || 
-                          trimmed_data[len-1] == '\n' || trimmed_data[len-1] == '\r')) {
-            trimmed_data[--len] = '\0';
+        int trimmed_len = strlen(trimmed_data);
+        while(trimmed_len > 0 && (trimmed_data[trimmed_len-1] == ' ' || trimmed_data[trimmed_len-1] == '\t' || 
+                          trimmed_data[trimmed_len-1] == '\n' || trimmed_data[trimmed_len-1] == '\r')) {
+            trimmed_data[--trimmed_len] = '\0';
         }
         
         if(strcasecmp(trimmed_data, "ETIRW") == 0) {
