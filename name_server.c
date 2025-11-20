@@ -3077,7 +3077,8 @@ void* handle_client(void *arg) {
                         } else {
                             sprintf(response.data, "%s %d", ss->ip, ss->client_port);
                         }
-                        log_message("NM", "Sending SS info to client for %s: IP=%s, port=%d", msg.filename, ss->ip, ss->client_port);
+                        log_message("NM", "Sending SS info to client for %s: IP=%s, port=%d (ss_idx=%d, stored_ss_count=%d)", 
+                                   msg.filename, ss->ip, ss->client_port, ss_idx, nm.ss_count);
                         send_complete_message(client_sock, &response);
 
                         // Update metadata immediately
