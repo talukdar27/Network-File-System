@@ -1,4 +1,6 @@
 #include "common.h"
+#include <ifaddrs.h>
+#include <netdb.h>
 #include <signal.h>
 #include <sys/time.h>
 #include <ctype.h>
@@ -115,15 +117,68 @@ int validate_username(const char *username) {
 // Get the actual IP address of this client machine from a connected socket
 // This gets the IP that was actually used for the connection
 void get_client_ip_from_socket(int sock, char *client_ip, size_t ip_len) {
+    // Strategy 3: Check environment variable override first
+    char *env_ip = getenv("CLIENT_IP");
+    if(env_ip && strlen(env_ip) > 0) {
+        strncpy(client_ip, env_ip, ip_len - 1);
+        client_ip[ip_len - 1] = '\0';
+        return;
+    }
+    
+    // Strategy 1: Try getsockname() first (works for direct connections)
     struct sockaddr_in local_addr;
     socklen_t addr_len = sizeof(local_addr);
     
     if (getsockname(sock, (struct sockaddr*)&local_addr, &addr_len) == 0) {
-        inet_ntop(AF_INET, &local_addr.sin_addr, client_ip, ip_len);
-    } else {
-        strncpy(client_ip, "127.0.0.1", ip_len - 1);
-        client_ip[ip_len - 1] = '\0';
+        char detected_ip[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &local_addr.sin_addr, detected_ip, sizeof(detected_ip));
+        
+        // If not localhost, use it
+        if(strcmp(detected_ip, "127.0.0.1") != 0 && strcmp(detected_ip, "::1") != 0) {
+            strncpy(client_ip, detected_ip, ip_len - 1);
+            client_ip[ip_len - 1] = '\0';
+            return;
+        }
     }
+    
+    // Strategy 1: Multi-interface detection using getifaddrs()
+    // If getsockname() returned 127.0.0.1, try to find a better interface
+    struct ifaddrs *ifaddrs_ptr, *ifa;
+    if(getifaddrs(&ifaddrs_ptr) == 0) {
+        // Get the Name Server IP to find matching interface
+        struct sockaddr_in nm_addr;
+        socklen_t nm_addr_len = sizeof(nm_addr);
+        if(getpeername(sock, (struct sockaddr*)&nm_addr, &nm_addr_len) == 0) {
+            char nm_ip[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &nm_addr.sin_addr, nm_ip, sizeof(nm_ip));
+            
+            // Find interface on same network as Name Server
+            for(ifa = ifaddrs_ptr; ifa != NULL; ifa = ifa->ifa_next) {
+                if(ifa->ifa_addr == NULL) continue;
+                if(ifa->ifa_addr->sa_family != AF_INET) continue;
+                
+                struct sockaddr_in *sin = (struct sockaddr_in*)ifa->ifa_addr;
+                char if_ip[INET_ADDRSTRLEN];
+                inet_ntop(AF_INET, &sin->sin_addr, if_ip, sizeof(if_ip));
+                
+                // Skip loopback and link-local addresses
+                if(strcmp(if_ip, "127.0.0.1") == 0 || strncmp(if_ip, "169.254.", 8) == 0) {
+                    continue;
+                }
+                
+                // Use first non-loopback IPv4 address found
+                strncpy(client_ip, if_ip, ip_len - 1);
+                client_ip[ip_len - 1] = '\0';
+                freeifaddrs(ifaddrs_ptr);
+                return;
+            }
+        }
+        freeifaddrs(ifaddrs_ptr);
+    }
+    
+    // Fallback to 127.0.0.1 (maintains backwards compatibility)
+    strncpy(client_ip, "127.0.0.1", ip_len - 1);
+    client_ip[ip_len - 1] = '\0';
 }
 
 // Receive a complete Message structure - handles partial receives over network
@@ -456,6 +511,12 @@ void cmd_read(char *filename) {
 
     // Connect to SS
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    // Set timeout for Storage Server connection
+    struct timeval timeout;
+    timeout.tv_sec = 10;
+    timeout.tv_usec = 0;
+    setsockopt(ss_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(ss_sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(ss_port);
@@ -858,6 +919,12 @@ void cmd_stream(char *filename) {
 
     // Connect to SS
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    // Set timeout for Storage Server connection
+    struct timeval timeout;
+    timeout.tv_sec = 10;
+    timeout.tv_usec = 0;
+    setsockopt(ss_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(ss_sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(ss_port);
@@ -872,7 +939,7 @@ void cmd_stream(char *filename) {
     if(folder_path[0] != '\0') {
         strcpy(msg.data, folder_path);
     }
-    send(ss_sock, &msg, sizeof(Message), 0);
+    send_complete_message(ss_sock, &msg);
 
     // Receive and display words one by one
     while(1) {
@@ -1026,7 +1093,7 @@ void cmd_exec(char *filename) {
 
     printf("Executing file '%s'...\n", filename);
 
-    if(send(sock, &msg, sizeof(Message), 0) < 0) {
+    if(send_complete_message(sock, &msg) < 0) {
         printf("❌ Failed to send EXEC request\n");
         close(sock);
         return;

@@ -1,4 +1,10 @@
 #include "common.h"
+#ifdef __APPLE__
+#include <ifaddrs.h>
+#elif __linux__
+#include <ifaddrs.h>
+#include <netdb.h>
+#endif
 
 #define STORAGE_DIR "./storage"
 #define UNDO_SUFFIX ".undo"
@@ -78,6 +84,15 @@ int send_complete_message(int sock, const Message *msg) {
     }
     
     return total_sent;
+}
+
+// Set socket timeout for send and receive operations
+void set_socket_timeout(int sock, int seconds) {
+    struct timeval timeout;
+    timeout.tv_sec = seconds;
+    timeout.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 }
 
 void init_storage_server(int nm_port, int client_port, const char *nm_ip) {
@@ -248,7 +263,7 @@ void handle_create(int client_sock, Message *msg) {
         strcpy(response.data, "Failed to create file");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 void handle_read(int client_sock, Message *msg) {
@@ -275,7 +290,7 @@ void handle_read(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -292,7 +307,7 @@ void handle_read(int client_sock, Message *msg) {
     strncpy(response.data, content, MAX_BUFFER_SIZE - 1);
     response.data[MAX_BUFFER_SIZE - 1] = '\0'; // Ensure null termination
 
-    int sent = send(client_sock, &response, sizeof(Message), 0);
+    int sent = send_complete_message(client_sock, &response);
     if(sent < 0) {
         log_message("SS", "Failed to send read response: %s", strerror(errno));
     }
@@ -448,7 +463,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Lock limit exceeded");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -456,7 +471,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SENTENCE_LOCKED;
         strcpy(response.data, "Sentence is locked for editing");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -497,7 +512,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Memory allocation failed");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_lock(&ss.global_lock);
         for(int i = 0; i < ss.lock_count; i++) {
             if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -526,7 +541,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_INDEX_OUT_OF_RANGE;
         sprintf(response.data, "Sentence index out of range (file has %d sentences, requested %d)", sentence_count, msg->sentence_num);
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
 
         // Release lock and clear client association
         pthread_mutex_lock(&ss.global_lock);
@@ -564,7 +579,7 @@ void handle_write(int client_sock, Message *msg) {
                 response.operation = OP_ERROR;
                 response.error_code = ERR_INDEX_OUT_OF_RANGE;
                 strcpy(response.data, "Sentence index out of range");
-                send(client_sock, &response, sizeof(Message), 0);
+                send_complete_message(client_sock, &response);
 
                 // Release lock and clear client association
                 pthread_mutex_lock(&ss.global_lock);
@@ -590,7 +605,7 @@ void handle_write(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_INDEX_OUT_OF_RANGE;
             strcpy(response.data, "Sentence index out of range");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             pthread_mutex_lock(&ss.global_lock);
             for(int i = 0; i < ss.lock_count; i++) {
                 if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -626,7 +641,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_INDEX_OUT_OF_RANGE;
         strcpy(response.data, "Invalid sentence number");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_lock(&ss.global_lock);
         for(int i = 0; i < ss.lock_count; i++) {
             if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -644,7 +659,7 @@ void handle_write(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, "Write session started. Send words or ETIRW to finish.");
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("SS", "Write session started for %s sentence %d (current word count: %d)",
                 msg->filename, msg->sentence_num, word_count);
@@ -785,7 +800,7 @@ void handle_write(int client_sock, Message *msg) {
                 response.operation = OP_ERROR;
                 response.error_code = ERR_SERVER_ERROR;
                 strcpy(response.data, "Too many words in sentence");
-                send(client_sock, &response, sizeof(Message), 0);
+                send_complete_message(client_sock, &response);
                 continue;
             }
 
@@ -893,7 +908,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Memory allocation failed");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_lock(&ss.global_lock);
         for(int i = 0; i < ss.lock_count; i++) {
             if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -922,7 +937,7 @@ void handle_write(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_INDEX_OUT_OF_RANGE;
             strcpy(response.data, "Sentence index out of range (file modified concurrently)");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
 
             // Release lock
             pthread_mutex_lock(&ss.global_lock);
@@ -969,7 +984,7 @@ void handle_write(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_SERVER_ERROR;
             strcpy(response.data, "Maximum sentence limit reached");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             pthread_mutex_lock(&ss.global_lock);
             for(int i = 0; i < ss.lock_count; i++) {
                 if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -992,7 +1007,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Memory allocation failed");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_lock(&ss.global_lock);
         for(int i = 0; i < ss.lock_count; i++) {
             if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -1021,7 +1036,7 @@ void handle_write(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_SERVER_ERROR;
             strcpy(response.data, "Maximum sentence limit would be exceeded");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             pthread_mutex_lock(&ss.global_lock);
             for(int i = 0; i < ss.lock_count; i++) {
                 if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -1076,7 +1091,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to create temporary file");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_lock(&ss.global_lock);
         for(int i = 0; i < ss.lock_count; i++) {
             if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -1107,7 +1122,7 @@ void handle_write(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to finalize write");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_lock(&ss.global_lock);
         for(int i = 0; i < ss.lock_count; i++) {
             if(strcmp(ss.sentence_locks[i].filename, msg->filename) == 0 &&
@@ -1130,7 +1145,7 @@ void handle_write(int client_sock, Message *msg) {
         strcpy(response.data, "Write Successful!");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     // Clear client association and release lock
     pthread_mutex_lock(&ss.global_lock);
@@ -1185,7 +1200,7 @@ void handle_delete(int client_sock, Message *msg) {
         strcpy(response.data, "Failed to delete file");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 void handle_stream(int client_sock, Message *msg) {
@@ -1204,7 +1219,7 @@ void handle_stream(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -1241,7 +1256,7 @@ void handle_stream(int client_sock, Message *msg) {
             response.error_code = ERR_SUCCESS;
             strncpy(response.data, word, MAX_BUFFER_SIZE - 1);
 
-            if(send(client_sock, &response, sizeof(Message), 0) <= 0) {
+            if(send_complete_message(client_sock, &response) <= 0) {
                 log_message("SS", "Stream interrupted for %s", msg->filename);
                 return;
             }
@@ -1257,7 +1272,7 @@ void handle_stream(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, "STREAM_END");
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("SS", "File streamed: %s", msg->filename);
 }
@@ -1281,7 +1296,7 @@ void handle_undo(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "No undo history available");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -1306,7 +1321,7 @@ void handle_undo(int client_sock, Message *msg) {
         strcpy(response.data, "Failed to undo");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 void handle_exec_request(int client_sock, Message *msg) {
@@ -1320,7 +1335,7 @@ void handle_exec_request(int client_sock, Message *msg) {
     if(!fp) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -1333,7 +1348,7 @@ void handle_exec_request(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, content);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("SS", "File sent for execution: %s", msg->filename);
 }
@@ -1356,7 +1371,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -1389,7 +1404,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
         strcpy(response.data, "Failed to create checkpoint");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 void handle_view_checkpoint(int client_sock, Message *msg) {
@@ -1411,7 +1426,7 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "Checkpoint not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -1423,7 +1438,7 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strncpy(response.data, content, MAX_BUFFER_SIZE - 1);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("SS", "Checkpoint viewed: %s for %s", checkpoint_tag, msg->filename);
 }
@@ -1476,7 +1491,7 @@ void handle_revert(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "Checkpoint not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -1517,7 +1532,7 @@ void handle_revert(int client_sock, Message *msg) {
         strcpy(response.data, "Failed to revert file");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 void handle_create_folder(int client_sock, Message *msg) {
@@ -1547,7 +1562,7 @@ void handle_create_folder(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     sprintf(response.data, "Folder '%s' created successfully!", folder_path);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("SS", "Folder created: %s", folder_path);
 }
@@ -1609,7 +1624,7 @@ void handle_move_file(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         sprintf(response.data, "Source file not found: %s", old_path);
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
     fclose(test_fp);
@@ -1634,7 +1649,7 @@ void handle_move_file(int client_sock, Message *msg) {
         log_message("SS", "File move failed: %s -> %s (errno: %d - %s)", old_path, new_path, errno, strerror(errno));
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 void handle_sync_file(int client_sock, Message *msg) {
@@ -1682,7 +1697,7 @@ void handle_sync_file(int client_sock, Message *msg) {
         strcpy(response.data, "Failed to sync file");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 void handle_get_file_list(int client_sock, Message *msg) {
@@ -1713,7 +1728,7 @@ void handle_get_file_list(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, result);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 // Background thread to send heartbeats to NM
@@ -1722,6 +1737,7 @@ void* send_heartbeat(void *arg) {
         sleep(5); // Send heartbeat every 5 seconds
 
         int nm_sock = socket(AF_INET, SOCK_STREAM, 0);
+        set_socket_timeout(nm_sock, 10); // 10 second timeout
         struct sockaddr_in nm_addr;
         nm_addr.sin_family = AF_INET;
         nm_addr.sin_port = htons(ss.nm_port);
@@ -1731,10 +1747,10 @@ void* send_heartbeat(void *arg) {
             Message heartbeat_msg;
             heartbeat_msg.operation = OP_HEARTBEAT;
             strcpy(heartbeat_msg.username, "SS");
-            send(nm_sock, &heartbeat_msg, sizeof(Message), 0);
+            send_complete_message(nm_sock, &heartbeat_msg);
 
             Message response;
-            recv(nm_sock, &response, sizeof(Message), 0);
+            recv_complete_message(nm_sock, &response);
             close(nm_sock);
         }
     }
@@ -1768,7 +1784,7 @@ void handle_get_editors(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, result);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 }
 
 void* handle_connection(void *arg) {
@@ -1787,8 +1803,7 @@ void* handle_connection(void *arg) {
     }
 
     Message msg;
-
-    while(recv(client_sock, &msg, sizeof(Message), 0) > 0) {
+    while(recv_complete_message(client_sock, &msg) > 0) {
         log_message("SS", "Received operation %d for file %s (socket %d)",
                     msg.operation, msg.filename, client_sock);
 
@@ -1855,7 +1870,7 @@ void* handle_connection(void *arg) {
                         response.error_code = ERR_FILE_NOT_FOUND;
                         strcpy(response.data, "0");
                     }
-                    send(client_sock, &response, sizeof(Message), 0);
+                    send_complete_message(client_sock, &response);
                 } else if(strcmp(msg.data, "GET_WORD_COUNT") == 0) {
                     char filepath[MAX_PATH_LENGTH];
                     get_file_path(msg.filename, filepath);
@@ -1889,7 +1904,7 @@ void* handle_connection(void *arg) {
                         response.error_code = ERR_FILE_NOT_FOUND;
                         strcpy(response.data, "0");
                     }
-                    send(client_sock, &response, sizeof(Message), 0);
+                    send_complete_message(client_sock, &response);
                 }
                 break;
             default:
@@ -1950,6 +1965,7 @@ void register_with_nm() {
     sleep(1); // Give NM time to start
 
     int sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(sock, 10); // 10 second timeout
     struct sockaddr_in nm_addr;
     nm_addr.sin_family = AF_INET;
     nm_addr.sin_port = htons(NM_PORT); // Use constant from common.h
@@ -1970,20 +1986,70 @@ void register_with_nm() {
     }
 
     // Get the actual IP used for this connection
-    struct sockaddr_in local_addr;
-    socklen_t addr_len = sizeof(local_addr);
-    getsockname(sock, (struct sockaddr*)&local_addr, &addr_len);
+    // Strategy 3: Check environment variable override first
     char actual_ip[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &local_addr.sin_addr, actual_ip, sizeof(actual_ip));
+    char *env_ip = getenv("SS_IP");
+    if(env_ip && strlen(env_ip) > 0) {
+        strncpy(actual_ip, env_ip, sizeof(actual_ip) - 1);
+        actual_ip[sizeof(actual_ip) - 1] = '\0';
+    } else {
+        // Strategy 1: Try getsockname() first
+        struct sockaddr_in local_addr;
+        socklen_t addr_len = sizeof(local_addr);
+        if(getsockname(sock, (struct sockaddr*)&local_addr, &addr_len) == 0) {
+            char detected_ip[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &local_addr.sin_addr, detected_ip, sizeof(detected_ip));
+            
+            // If not localhost, use it
+            if(strcmp(detected_ip, "127.0.0.1") != 0 && strcmp(detected_ip, "::1") != 0) {
+                strncpy(actual_ip, detected_ip, sizeof(actual_ip) - 1);
+                actual_ip[sizeof(actual_ip) - 1] = '\0';
+            } else {
+                // Strategy 1: Multi-interface detection using getifaddrs()
+                struct ifaddrs *ifaddrs_ptr, *ifa;
+                if(getifaddrs(&ifaddrs_ptr) == 0) {
+                    // Find first non-loopback IPv4 interface
+                    for(ifa = ifaddrs_ptr; ifa != NULL; ifa = ifa->ifa_next) {
+                        if(ifa->ifa_addr == NULL) continue;
+                        if(ifa->ifa_addr->sa_family != AF_INET) continue;
+                        
+                        struct sockaddr_in *sin = (struct sockaddr_in*)ifa->ifa_addr;
+                        char if_ip[INET_ADDRSTRLEN];
+                        inet_ntop(AF_INET, &sin->sin_addr, if_ip, sizeof(if_ip));
+                        
+                        // Skip loopback and link-local addresses
+                        if(strcmp(if_ip, "127.0.0.1") == 0 || strncmp(if_ip, "169.254.", 8) == 0) {
+                            continue;
+                        }
+                        
+                        // Use first non-loopback IPv4 address found
+                        strncpy(actual_ip, if_ip, sizeof(actual_ip) - 1);
+                        actual_ip[sizeof(actual_ip) - 1] = '\0';
+                        freeifaddrs(ifaddrs_ptr);
+                        goto ip_found;
+                    }
+                    freeifaddrs(ifaddrs_ptr);
+                }
+                // Fallback to 127.0.0.1 (maintains backwards compatibility)
+                strncpy(actual_ip, "127.0.0.1", sizeof(actual_ip) - 1);
+                actual_ip[sizeof(actual_ip) - 1] = '\0';
+            }
+        } else {
+            // Fallback to 127.0.0.1 (maintains backwards compatibility)
+            strncpy(actual_ip, "127.0.0.1", sizeof(actual_ip) - 1);
+            actual_ip[sizeof(actual_ip) - 1] = '\0';
+        }
+    }
+ip_found:
 
     // Send registration with actual IP and ports
     Message msg;
     msg.operation = OP_REGISTER_SS;
     sprintf(msg.data, "%s %d %d", actual_ip, ss.nm_port, ss.client_port);
-    send(sock, &msg, sizeof(Message), 0);
+    send_complete_message(sock, &msg);
 
     Message response;
-    recv(sock, &response, sizeof(Message), 0);
+    recv_complete_message(sock, &response);
 
     log_message("SS", "Registered with Name Server successfully with IP: %s", actual_ip);
 
@@ -2014,8 +2080,8 @@ void register_with_nm() {
                 strcpy(file_msg.username, "system"); // System user for existing files
                 sprintf(file_msg.data, "EXISTING_FILE %ld", st.st_size);
 
-                send(sock, &file_msg, sizeof(Message), 0);
-                recv(sock, &response, sizeof(Message), 0);
+                send_complete_message(sock, &file_msg);
+                recv_complete_message(sock, &response);
 
                 if(response.error_code == ERR_SUCCESS || response.error_code == ERR_FILE_EXISTS) {
                     file_count++;

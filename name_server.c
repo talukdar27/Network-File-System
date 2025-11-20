@@ -179,6 +179,65 @@ void ss_remove_file(int ss_index, const char *filename) {
     }
 }
 
+// Receive a complete Message structure - handles partial receives over network
+// Returns number of bytes received, or -1 on error, 0 on connection closed
+int recv_complete_message(int sock, Message *msg) {
+    // Initialize message to avoid garbage values
+    memset(msg, 0, sizeof(Message));
+    
+    size_t total_received = 0;
+    char *buffer = (char*)msg;
+    
+    while(total_received < sizeof(Message)) {
+        int bytes = recv(sock, buffer + total_received, sizeof(Message) - total_received, 0);
+        
+        if(bytes <= 0) {
+            // Connection closed or error
+            if(bytes == 0) {
+                return 0; // Connection closed gracefully
+            }
+            return -1; // Error occurred
+        }
+        
+        total_received += bytes;
+    }
+    
+    return total_received;
+}
+
+// Send a complete Message structure - handles partial sends over network
+// Returns number of bytes sent, or -1 on error
+int send_complete_message(int sock, const Message *msg) {
+    size_t total_sent = 0;
+    const char *buffer = (const char*)msg;
+    
+    while(total_sent < sizeof(Message)) {
+        int bytes = send(sock, buffer + total_sent, sizeof(Message) - total_sent, 0);
+        
+        if(bytes < 0) {
+            // Error occurred
+            if(errno == EAGAIN || errno == EWOULDBLOCK) {
+                // Would block - this shouldn't happen with blocking socket, but handle it
+                continue;
+            }
+            return -1; // Error occurred
+        }
+        
+        total_sent += bytes;
+    }
+    
+    return total_sent;
+}
+
+// Set socket timeout for send and receive operations
+void set_socket_timeout(int sock, int seconds) {
+    struct timeval timeout;
+    timeout.tv_sec = seconds;
+    timeout.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+}
+
 void init_name_server() {
     nm.file_count = 0;
     nm.ss_count = 0;
@@ -316,7 +375,7 @@ void handle_register_ss(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     sprintf(response.data, "%d", nm.ss_count);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     nm.ss_count++;
     pthread_mutex_unlock(&nm.lock);
@@ -357,7 +416,7 @@ void handle_register_client(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_SERVER_ERROR;
             strcpy(response.data, "Maximum clients limit reached");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             pthread_mutex_unlock(&nm.lock);
             return;
         }
@@ -379,7 +438,7 @@ void handle_register_client(int client_sock, Message *msg) {
     Message response;
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -416,7 +475,7 @@ void handle_create(int client_sock, Message *msg) {
             response.operation = OP_ACK;
             response.error_code = ERR_FILE_EXISTS;
             strcpy(response.data, "File already tracked");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
 
             log_message("NM", "Existing file already tracked: %s (size updated: %ld bytes)",
                         msg->filename, file_size);
@@ -449,7 +508,7 @@ void handle_create(int client_sock, Message *msg) {
         response.operation = OP_ACK;
         response.error_code = ERR_SUCCESS;
         strcpy(response.data, "Existing file registered");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
 
         log_message("NM", "Registered existing file: %s from SS%d (%ld bytes)",
                     msg->filename, ss_idx, file_size);
@@ -465,7 +524,7 @@ void handle_create(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_EXISTS;
         strcpy(response.data, "File already exists");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         log_message("NM", "CREATE failed: file exists - %s by %s (%s:%d)",
                     msg->filename, msg->username, client_ip, client_port);
         pthread_mutex_unlock(&nm.lock);
@@ -477,7 +536,7 @@ void handle_create(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "No storage servers available");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         log_message("NM", "CREATE failed: no storage servers - %s by %s (%s:%d)",
                     msg->filename, msg->username, client_ip, client_port);
         pthread_mutex_unlock(&nm.lock);
@@ -549,6 +608,7 @@ void handle_create(int client_sock, Message *msg) {
 
     // Forward to storage server - send actual filename
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].nm_port);
@@ -562,12 +622,29 @@ void handle_create(int client_sock, Message *msg) {
         if(folder_path[0] != '\0') {
             strcpy(ss_msg.data, folder_path); // Pass folder path to SS
         }
-        send(ss_sock, &ss_msg, sizeof(Message), 0);
-        recv(ss_sock, &response, sizeof(Message), 0);
+        if(send_complete_message(ss_sock, &ss_msg) < 0) {
+            log_message("NM", "Failed to send CREATE request to SS%d: %s", ss_idx, strerror(errno));
+            response.operation = OP_ERROR;
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Failed to communicate with storage server");
+        } else {
+            int recv_bytes = recv_complete_message(ss_sock, &response);
+            if(recv_bytes <= 0) {
+                log_message("NM", "Failed to receive CREATE response from SS%d: %s", ss_idx, recv_bytes == 0 ? "Connection closed" : strerror(errno));
+                response.operation = OP_ERROR;
+                response.error_code = ERR_SERVER_ERROR;
+                strcpy(response.data, "Storage server connection lost");
+            }
+        }
         close(ss_sock);
+    } else {
+        log_message("NM", "Failed to connect to SS%d at %s:%d: %s", ss_idx, nm.storage_servers[ss_idx].ip, nm.storage_servers[ss_idx].nm_port, strerror(errno));
+        response.operation = OP_ERROR;
+        response.error_code = ERR_SERVER_ERROR;
+        strcpy(response.data, "Failed to connect to storage server");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("NM", "File created: %s by %s (%s:%d) on SS%d (%s:%d)",
                 msg->filename, msg->username, client_ip, client_port,
@@ -595,7 +672,7 @@ void handle_delete(int client_sock, Message *msg) {
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         log_message("NM", "DELETE failed: file not found - %s by %s (%s:%d)",
                     msg->filename, msg->username, client_ip, client_port);
         pthread_mutex_unlock(&nm.lock);
@@ -609,7 +686,7 @@ void handle_delete(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Only the owner can delete the file");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         log_message("NM", "DELETE failed: permission denied - %s by %s (%s:%d)",
                     msg->filename, msg->username, client_ip, client_port);
         pthread_mutex_unlock(&nm.lock);
@@ -622,16 +699,35 @@ void handle_delete(int client_sock, Message *msg) {
 
     // Forward delete to storage server
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
     inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
 
     if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
-        send(ss_sock, msg, sizeof(Message), 0);
+        if(send_complete_message(ss_sock, msg) < 0) {
+            log_message("NM", "Failed to send DELETE request to SS%d: %s", ss_idx, strerror(errno));
+            response.operation = OP_ERROR;
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Failed to communicate with storage server");
+            send_complete_message(client_sock, &response);
+            pthread_mutex_unlock(&nm.lock);
+            return;
+        }
         Message ss_response;
-        recv(ss_sock, &ss_response, sizeof(Message), 0);
+        int recv_bytes = recv_complete_message(ss_sock, &ss_response);
         close(ss_sock);
+
+        if(recv_bytes <= 0) {
+            log_message("NM", "Failed to receive DELETE response from SS%d: %s", ss_idx, recv_bytes == 0 ? "Connection closed" : strerror(errno));
+            response.operation = OP_ERROR;
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Storage server connection lost");
+            send_complete_message(client_sock, &response);
+            pthread_mutex_unlock(&nm.lock);
+            return;
+        }
 
         if(ss_response.error_code == ERR_SUCCESS) {
             trie_delete(nm.file_trie, filename_copy);
@@ -668,7 +764,7 @@ void handle_delete(int client_sock, Message *msg) {
         strcpy(response.data, "Failed to connect to storage server");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
     pthread_mutex_unlock(&nm.lock);
 }
 
@@ -714,6 +810,7 @@ void handle_view(int client_sock, Message *msg) {
                 if(nm.files[i].size > 0) {
                     int ss_idx = nm.files[i].ss_index;
                     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                    set_socket_timeout(ss_sock, 10); // 10 second timeout
                     struct sockaddr_in ss_addr;
                     ss_addr.sin_family = AF_INET;
                     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
@@ -725,9 +822,9 @@ void handle_view(int client_sock, Message *msg) {
                         strcpy(count_msg.filename, nm.files[i].filename);
                         strcpy(count_msg.data, "GET_WORD_COUNT");
 
-                        send(ss_sock, &count_msg, sizeof(Message), 0);
+                        send_complete_message(ss_sock, &count_msg);
                         Message count_response;
-                        recv(ss_sock, &count_response, sizeof(Message), 0);
+                        recv_complete_message(ss_sock, &count_response);
 
                         if(count_response.error_code == ERR_SUCCESS) {
                             sscanf(count_response.data, "%ld", &word_count);
@@ -783,6 +880,7 @@ void handle_view(int client_sock, Message *msg) {
                     }
 
                     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                    set_socket_timeout(ss_sock, 10); // 10 second timeout
                     struct sockaddr_in ss_addr;
                     ss_addr.sin_family = AF_INET;
                     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
@@ -799,9 +897,9 @@ void handle_view(int client_sock, Message *msg) {
                             strncat(count_msg.data, nm.files[i].folder_path, MAX_BUFFER_SIZE - strlen(count_msg.data) - 1);
                         }
 
-                        send(ss_sock, &count_msg, sizeof(Message), 0);
+                        send_complete_message(ss_sock, &count_msg);
                         Message count_response;
-                        recv(ss_sock, &count_response, sizeof(Message), 0);
+                        recv_complete_message(ss_sock, &count_response);
 
                         if(count_response.error_code == ERR_SUCCESS) {
                             sscanf(count_response.data, "%ld", &word_count);
@@ -841,7 +939,7 @@ void handle_view(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strncpy(response.data, result, MAX_BUFFER_SIZE - 1);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -857,7 +955,7 @@ void handle_info(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -866,7 +964,7 @@ void handle_info(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Permission denied");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -904,7 +1002,7 @@ void handle_info(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, info);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -920,7 +1018,7 @@ void handle_add_access(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -931,7 +1029,7 @@ void handle_add_access(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Permission denied");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -961,7 +1059,7 @@ void handle_add_access(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, "Access granted successfully!");
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("NM", "Access granted: %s can %s %s",
                 target_user,
@@ -982,7 +1080,7 @@ void handle_rem_access(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -993,7 +1091,7 @@ void handle_rem_access(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Permission denied");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1013,7 +1111,7 @@ void handle_rem_access(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, "Access removed successfully!");
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -1044,7 +1142,7 @@ void handle_list_users(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, result);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -1060,7 +1158,7 @@ void handle_request_access(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1072,7 +1170,7 @@ void handle_request_access(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_INVALID_OPERATION;
         strcpy(response.data, "You are already the owner of this file");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1097,7 +1195,7 @@ void handle_request_access(int client_sock, Message *msg) {
                 } else {
                     strcpy(response.data, "You already have read access to this file");
                 }
-                send(client_sock, &response, sizeof(Message), 0);
+                send_complete_message(client_sock, &response);
                 pthread_mutex_unlock(&nm.lock);
                 return;
             }
@@ -1115,7 +1213,7 @@ void handle_request_access(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_INVALID_OPERATION;
             strcpy(response.data, "You already have a pending request for this permission level");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             pthread_mutex_unlock(&nm.lock);
             return;
         }
@@ -1126,7 +1224,7 @@ void handle_request_access(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Maximum requests limit reached");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1143,7 +1241,7 @@ void handle_request_access(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     sprintf(response.data, "Access request submitted successfully! Owner: %s", file->owner);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("NM", "Access request: %s requests %s access to %s (owner: %s)",
                 msg->username, requested_perm == ACCESS_WRITE ? "write" : "read",
@@ -1191,7 +1289,7 @@ void handle_list_requests(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, result);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -1209,7 +1307,7 @@ void handle_approve_request(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_INVALID_COMMAND;
         strcpy(response.data, "Invalid format. Use: <filename> <requester>");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1229,7 +1327,7 @@ void handle_approve_request(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "Request not found or already processed");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1240,7 +1338,7 @@ void handle_approve_request(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1250,7 +1348,7 @@ void handle_approve_request(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Only the file owner can approve requests");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1272,7 +1370,7 @@ void handle_approve_request(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_SERVER_ERROR;
             strcpy(response.data, "Maximum access list size reached");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             pthread_mutex_unlock(&nm.lock);
             return;
         }
@@ -1291,7 +1389,7 @@ void handle_approve_request(int client_sock, Message *msg) {
     response.error_code = ERR_SUCCESS;
     sprintf(response.data, "Access request approved! %s now has %s access to %s",
             requester, req->requested_permission == ACCESS_WRITE ? "write" : "read", filename);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("NM", "Access request approved: %s granted %s access to %s by %s",
                 requester, req->requested_permission == ACCESS_WRITE ? "write" : "read",
@@ -1313,7 +1411,7 @@ void handle_reject_request(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_INVALID_COMMAND;
         strcpy(response.data, "Invalid format. Use: <filename> <requester>");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1333,7 +1431,7 @@ void handle_reject_request(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "Request not found or already processed");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1344,7 +1442,7 @@ void handle_reject_request(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1354,7 +1452,7 @@ void handle_reject_request(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Only the file owner can reject requests");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1367,7 +1465,7 @@ void handle_reject_request(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     sprintf(response.data, "Access request rejected for %s", requester);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("NM", "Access request rejected: %s denied access to %s by %s",
                 requester, filename, msg->username);
@@ -1387,7 +1485,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1399,7 +1497,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Permission denied");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1415,7 +1513,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_FILE_EXISTS;
             strcpy(response.data, "Checkpoint tag already exists");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             pthread_mutex_unlock(&nm.lock);
             return;
         }
@@ -1426,7 +1524,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Maximum checkpoints limit reached");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1434,6 +1532,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
     // Forward to storage server
     int ss_idx = file->ss_index;
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
@@ -1446,32 +1545,43 @@ void handle_checkpoint(int client_sock, Message *msg) {
         strcpy(ss_msg.username, msg->username);
         strcpy(ss_msg.data, checkpoint_tag);
 
-        send(ss_sock, &ss_msg, sizeof(Message), 0);
-        Message ss_response;
-        recv(ss_sock, &ss_response, sizeof(Message), 0);
-        close(ss_sock);
-
-        if(ss_response.error_code == ERR_SUCCESS) {
-            // Parse size from response
-            long checkpoint_size = 0;
-            sscanf(ss_response.data, "%ld", &checkpoint_size);
-
-            // Add checkpoint to metadata
-            CheckpointMetadata *cp = &file->checkpoints[file->checkpoint_count++];
-            strcpy(cp->tag, checkpoint_tag);
-            cp->created = time(NULL);
-            strcpy(cp->created_by, msg->username);
-            cp->size = checkpoint_size;
-
-            save_metadata();
-
-            response.operation = OP_ACK;
-            response.error_code = ERR_SUCCESS;
-            sprintf(response.data, "Checkpoint '%s' created successfully!", checkpoint_tag);
-        } else {
+        if(send_complete_message(ss_sock, &ss_msg) < 0) {
+            log_message("NM", "Failed to send CHECKPOINT request to SS%d: %s", ss_idx, strerror(errno));
             response.operation = OP_ERROR;
-            response.error_code = ss_response.error_code;
-            strcpy(response.data, ss_response.data);
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Failed to communicate with storage server");
+        } else {
+            Message ss_response;
+            int recv_bytes = recv_complete_message(ss_sock, &ss_response);
+            close(ss_sock);
+
+            if(recv_bytes <= 0) {
+                log_message("NM", "Failed to receive CHECKPOINT response from SS%d: %s", ss_idx, recv_bytes == 0 ? "Connection closed" : strerror(errno));
+                response.operation = OP_ERROR;
+                response.error_code = ERR_SERVER_ERROR;
+                strcpy(response.data, "Storage server connection lost");
+            } else if(ss_response.error_code == ERR_SUCCESS) {
+                // Parse size from response
+                long checkpoint_size = 0;
+                sscanf(ss_response.data, "%ld", &checkpoint_size);
+
+                // Add checkpoint to metadata
+                CheckpointMetadata *cp = &file->checkpoints[file->checkpoint_count++];
+                strcpy(cp->tag, checkpoint_tag);
+                cp->created = time(NULL);
+                strcpy(cp->created_by, msg->username);
+                cp->size = checkpoint_size;
+
+                save_metadata();
+
+                response.operation = OP_ACK;
+                response.error_code = ERR_SUCCESS;
+                sprintf(response.data, "Checkpoint '%s' created successfully!", checkpoint_tag);
+            } else {
+                response.operation = OP_ERROR;
+                response.error_code = ss_response.error_code;
+                strcpy(response.data, ss_response.data);
+            }
         }
     } else {
         response.operation = OP_ERROR;
@@ -1479,7 +1589,7 @@ void handle_checkpoint(int client_sock, Message *msg) {
         strcpy(response.data, "Failed to connect to storage server");
     }
 
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
     log_message("NM", "Checkpoint created: %s for %s by %s", checkpoint_tag, msg->filename, msg->username);
     pthread_mutex_unlock(&nm.lock);
 }
@@ -1496,7 +1606,7 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1508,7 +1618,7 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Permission denied");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1531,7 +1641,7 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "Checkpoint not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1541,6 +1651,7 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
     pthread_mutex_unlock(&nm.lock);
 
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
@@ -1553,17 +1664,33 @@ void handle_view_checkpoint(int client_sock, Message *msg) {
         strcpy(ss_msg.username, msg->username);
         strcpy(ss_msg.data, checkpoint_tag);
 
-        send(ss_sock, &ss_msg, sizeof(Message), 0);
-        Message ss_response;
-        recv(ss_sock, &ss_response, sizeof(Message), 0);
-        close(ss_sock);
+        if(send_complete_message(ss_sock, &ss_msg) < 0) {
+            log_message("NM", "Failed to send VIEWCHECKPOINT request to SS%d: %s", ss_idx, strerror(errno));
+            response.operation = OP_ERROR;
+            response.error_code = ERR_SERVER_ERROR;
+            strcpy(response.data, "Failed to communicate with storage server");
+            send_complete_message(client_sock, &response);
+        } else {
+            Message ss_response;
+            int recv_bytes = recv_complete_message(ss_sock, &ss_response);
+            close(ss_sock);
 
-        send(client_sock, &ss_response, sizeof(Message), 0);
+            if(recv_bytes <= 0) {
+                log_message("NM", "Failed to receive VIEWCHECKPOINT response from SS%d: %s", ss_idx, recv_bytes == 0 ? "Connection closed" : strerror(errno));
+                response.operation = OP_ERROR;
+                response.error_code = ERR_SERVER_ERROR;
+                strcpy(response.data, "Storage server connection lost");
+                send_complete_message(client_sock, &response);
+            } else {
+                send_complete_message(client_sock, &ss_response);
+            }
+        }
     } else {
+        log_message("NM", "Failed to connect to SS%d for VIEWCHECKPOINT: %s", ss_idx, strerror(errno));
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to connect to storage server");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
     }
 }
 
@@ -1579,7 +1706,7 @@ void handle_revert(int client_sock, Message *msg) {
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1591,7 +1718,7 @@ void handle_revert(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Permission denied");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1614,7 +1741,7 @@ void handle_revert(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "Checkpoint not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1624,6 +1751,7 @@ void handle_revert(int client_sock, Message *msg) {
     pthread_mutex_unlock(&nm.lock);
 
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
@@ -1641,9 +1769,9 @@ void handle_revert(int client_sock, Message *msg) {
             sprintf(ss_msg.data, "FOLDER||TAG|%s", checkpoint_tag);
         }
 
-        send(ss_sock, &ss_msg, sizeof(Message), 0);
+        send_complete_message(ss_sock, &ss_msg);
         Message ss_response;
-        recv(ss_sock, &ss_response, sizeof(Message), 0);
+        recv_complete_message(ss_sock, &ss_response);
         close(ss_sock);
 
         if(ss_response.error_code == ERR_SUCCESS) {
@@ -1655,12 +1783,12 @@ void handle_revert(int client_sock, Message *msg) {
             pthread_mutex_unlock(&nm.lock);
         }
 
-        send(client_sock, &ss_response, sizeof(Message), 0);
+        send_complete_message(client_sock, &ss_response);
     } else {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to connect to storage server");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
     }
 }
 
@@ -1676,7 +1804,7 @@ void handle_list_checkpoints(int client_sock, Message *msg) {
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1688,7 +1816,7 @@ void handle_list_checkpoints(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Permission denied");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1715,7 +1843,7 @@ void handle_list_checkpoints(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, result);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -1742,7 +1870,7 @@ void handle_create_folder(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_INVALID_COMMAND;
         strcpy(response.data, "Invalid folder path");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1753,7 +1881,7 @@ void handle_create_folder(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_FILE_EXISTS;
             strcpy(response.data, "Folder already exists");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             pthread_mutex_unlock(&nm.lock);
             return;
         }
@@ -1764,7 +1892,7 @@ void handle_create_folder(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Maximum folders limit reached");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1778,6 +1906,7 @@ void handle_create_folder(int client_sock, Message *msg) {
     if(nm.ss_count > 0) {
         int ss_idx = 0; // Use first SS for folder creation
         int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+        set_socket_timeout(ss_sock, 10); // 10 second timeout
         struct sockaddr_in ss_addr;
         ss_addr.sin_family = AF_INET;
         ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
@@ -1788,9 +1917,9 @@ void handle_create_folder(int client_sock, Message *msg) {
             ss_msg.operation = OP_CREATEFOLDER;
             strcpy(ss_msg.username, msg->username);
             strcpy(ss_msg.data, folder_path);
-            send(ss_sock, &ss_msg, sizeof(Message), 0);
+            send_complete_message(ss_sock, &ss_msg);
             Message ss_response;
-            recv(ss_sock, &ss_response, sizeof(Message), 0);
+            recv_complete_message(ss_sock, &ss_response);
             close(ss_sock);
         }
     }
@@ -1798,7 +1927,7 @@ void handle_create_folder(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     sprintf(response.data, "Folder '%s' created successfully!", folder_path);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     log_message("NM", "Folder created: %s by %s", folder_path, msg->username);
     pthread_mutex_unlock(&nm.lock);
@@ -1829,7 +1958,7 @@ void handle_move(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1840,7 +1969,7 @@ void handle_move(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found in specified folder");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1852,7 +1981,7 @@ void handle_move(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Only the file owner can move files");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -1893,6 +2022,7 @@ void handle_move(int client_sock, Message *msg) {
     pthread_mutex_unlock(&nm.lock);
 
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
@@ -1909,9 +2039,9 @@ void handle_move(int client_sock, Message *msg) {
         } else {
             sprintf(ss_msg.data, "OLD_FOLDER||NEW_FOLDER|%s", target_folder);
         }
-        send(ss_sock, &ss_msg, sizeof(Message), 0);
+        send_complete_message(ss_sock, &ss_msg);
         Message ss_response;
-        recv(ss_sock, &ss_response, sizeof(Message), 0);
+        recv_complete_message(ss_sock, &ss_response);
         close(ss_sock);
 
         if(ss_response.error_code == ERR_SUCCESS) {
@@ -1920,12 +2050,12 @@ void handle_move(int client_sock, Message *msg) {
             pthread_mutex_unlock(&nm.lock);
         }
 
-        send(client_sock, &ss_response, sizeof(Message), 0);
+        send_complete_message(client_sock, &ss_response);
     } else {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to connect to storage server");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
     }
 }
 
@@ -1968,7 +2098,7 @@ void handle_view_folder(int client_sock, Message *msg) {
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
     strcpy(response.data, result);
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -1984,6 +2114,7 @@ void* replicate_file_async(void *arg) {
 
     // Read file from primary SS
     int primary_sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(primary_sock, 10); // 10 second timeout
     struct sockaddr_in primary_addr;
     primary_addr.sin_family = AF_INET;
     primary_addr.sin_port = htons(nm.storage_servers[repl_args->primary_ss_idx].client_port);
@@ -1997,14 +2128,15 @@ void* replicate_file_async(void *arg) {
             strcpy(read_msg.data, repl_args->folder_path);
         }
 
-        send(primary_sock, &read_msg, sizeof(Message), 0);
+        send_complete_message(primary_sock, &read_msg);
         Message read_response;
-        recv(primary_sock, &read_response, sizeof(Message), 0);
+        recv_complete_message(primary_sock, &read_response);
         close(primary_sock);
 
         if(read_response.error_code == ERR_SUCCESS) {
             // Write to replica SS
             int replica_sock = socket(AF_INET, SOCK_STREAM, 0);
+            set_socket_timeout(replica_sock, 10); // 10 second timeout
             struct sockaddr_in replica_addr;
             replica_addr.sin_family = AF_INET;
             replica_addr.sin_port = htons(nm.storage_servers[repl_args->replica_ss_idx].client_port);
@@ -2022,9 +2154,9 @@ void* replicate_file_async(void *arg) {
                     strncpy(sync_msg.data, sync_data, MAX_BUFFER_SIZE - 1);
                 }
 
-                send(replica_sock, &sync_msg, sizeof(Message), 0);
+                send_complete_message(replica_sock, &sync_msg);
                 Message sync_response;
-                recv(replica_sock, &sync_response, sizeof(Message), 0);
+                recv_complete_message(replica_sock, &sync_response);
                 close(replica_sock);
 
                 if(sync_response.error_code == ERR_SUCCESS) {
@@ -2069,7 +2201,7 @@ void handle_heartbeat(int client_sock, Message *msg) {
     Message response;
     response.operation = OP_ACK;
     response.error_code = ERR_SUCCESS;
-    send(client_sock, &response, sizeof(Message), 0);
+    send_complete_message(client_sock, &response);
 
     pthread_mutex_unlock(&nm.lock);
 }
@@ -2103,6 +2235,7 @@ void update_file_size(const char *filename) {
 
     int ss_idx = nm.files[idx].ss_index;
     int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+    set_socket_timeout(ss_sock, 10); // 10 second timeout
     struct sockaddr_in ss_addr;
     ss_addr.sin_family = AF_INET;
     ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
@@ -2114,9 +2247,9 @@ void update_file_size(const char *filename) {
         strcpy(size_msg.filename, filename);
         strcpy(size_msg.data, "GET_SIZE");
 
-        send(ss_sock, &size_msg, sizeof(Message), 0);
+        send_complete_message(ss_sock, &size_msg);
         Message response;
-        recv(ss_sock, &response, sizeof(Message), 0);
+        recv_complete_message(ss_sock, &response);
 
         if(response.error_code == ERR_SUCCESS) {
             long size;
@@ -2239,7 +2372,7 @@ static int stream_command_output(FILE *cmd_fp, int client_sock) {
         strncpy(response.data, line, MAX_BUFFER_SIZE - 1);
         response.data[MAX_BUFFER_SIZE - 1] = '\0';
 
-        if(send(client_sock, &response, sizeof(Message), 0) < 0) {
+        if(send_complete_message(client_sock, &response) < 0) {
             log_message("NM", "Failed to send output line to client");
             return -1;
         }
@@ -2259,7 +2392,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_FILE_NOT_FOUND;
         strcpy(response.data, "File not found");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -2269,7 +2402,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_PERMISSION_DENIED;
         strcpy(response.data, "Permission denied");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -2280,7 +2413,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Invalid storage server index");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -2293,7 +2426,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to create socket");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -2308,7 +2441,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to connect to Storage Server");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -2319,25 +2452,25 @@ void handle_exec(int client_sock, Message *msg) {
     strcpy(ss_msg.filename, msg->filename);
     strcpy(ss_msg.username, msg->username);
 
-    if(send(ss_sock, &ss_msg, sizeof(Message), 0) < 0) {
+    if(send_complete_message(ss_sock, &ss_msg) < 0) {
         close(ss_sock);
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to send request to Storage Server");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
 
     Message ss_response;
-    int recv_bytes = recv(ss_sock, &ss_response, sizeof(Message), 0);
+    int recv_bytes = recv_complete_message(ss_sock, &ss_response);
     close(ss_sock);
 
     if(recv_bytes <= 0) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to receive response from Storage Server");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -2347,7 +2480,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.error_code = ss_response.error_code;
         strncpy(response.data, ss_response.data, MAX_BUFFER_SIZE - 1);
         response.data[MAX_BUFFER_SIZE - 1] = '\0';
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         pthread_mutex_unlock(&nm.lock);
         return;
     }
@@ -2362,7 +2495,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_INVALID_OPERATION;
         strcpy(response.data, "File is empty or contains no valid sentences");
-        if(send(client_sock, &response, sizeof(Message), 0) < 0) {
+        if(send_complete_message(client_sock, &response) < 0) {
             log_message("NM", "Failed to send error response for empty file");
         }
         return;
@@ -2377,7 +2510,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         sprintf(response.data, "Failed to create temporary file: %s", strerror(errno));
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -2388,7 +2521,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to write to temporary file");
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
     fclose(fp);
@@ -2403,7 +2536,7 @@ void handle_exec(int client_sock, Message *msg) {
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         sprintf(response.data, "Failed to execute command: %s", strerror(errno));
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
         return;
     }
 
@@ -2439,7 +2572,7 @@ void handle_exec(int client_sock, Message *msg) {
     }
 
     // Send final completion message - critical that this always happens
-    ssize_t sent_bytes = send(client_sock, &response, sizeof(Message), 0);
+    ssize_t sent_bytes = send_complete_message(client_sock, &response);
     if(sent_bytes < 0) {
         log_message("NM", "Failed to send EXEC completion message to client: %s", strerror(errno));
     } else if(sent_bytes != sizeof(Message)) {
@@ -2466,7 +2599,7 @@ void* handle_client(void *arg) {
 
     Message msg;
 
-    while(recv(client_sock, &msg, sizeof(Message), 0) > 0) {
+    while(recv_complete_message(client_sock, &msg) > 0) {
         log_message("NM", "Request from %s (%s:%d): operation=%d, file=%s",
                     msg.username, client_ip, client_port, msg.operation, msg.filename);
 
@@ -2577,16 +2710,17 @@ void* handle_client(void *arg) {
                         }
 
                         int ss_sock = socket(AF_INET, SOCK_STREAM, 0);
+                        set_socket_timeout(ss_sock, 10); // 10 second timeout
                         struct sockaddr_in ss_addr;
                         ss_addr.sin_family = AF_INET;
                         ss_addr.sin_port = htons(nm.storage_servers[ss_idx].client_port);
                         inet_pton(AF_INET, nm.storage_servers[ss_idx].ip, &ss_addr.sin_addr);
 
                         if(connect(ss_sock, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) == 0) {
-                            send(ss_sock, &msg, sizeof(Message), 0);
+                            send_complete_message(ss_sock, &msg);
                             Message ss_response;
-                            recv(ss_sock, &ss_response, sizeof(Message), 0);
-                            send(client_sock, &ss_response, sizeof(Message), 0);
+                            recv_complete_message(ss_sock, &ss_response);
+                            send_complete_message(client_sock, &ss_response);
                             close(ss_sock);
                         }
                     }
@@ -2626,7 +2760,7 @@ void* handle_client(void *arg) {
                 if(idx == -1) {
                     response.operation = OP_ERROR;
                     response.error_code = ERR_FILE_NOT_FOUND;
-                    send(client_sock, &response, sizeof(Message), 0);
+                    send_complete_message(client_sock, &response);
                     log_message("NM", "Response to %s (%s:%d): %s failed - file not found",
                                 msg.username, client_ip, client_port,
                                 msg.operation == OP_READ ? "READ" : "STREAM");
@@ -2636,7 +2770,7 @@ void* handle_client(void *arg) {
                        strcmp(nm.files[idx].folder_path, folder_path_from_filename) != 0) {
                         response.operation = OP_ERROR;
                         response.error_code = ERR_FILE_NOT_FOUND;
-                        send(client_sock, &response, sizeof(Message), 0);
+                        send_complete_message(client_sock, &response);
                         pthread_mutex_unlock(&nm.lock);
                         break;
                     }
@@ -2645,7 +2779,7 @@ void* handle_client(void *arg) {
                     if(!check_permission(actual_filename, msg.username, ACCESS_READ)) {
                         response.operation = OP_ERROR;
                         response.error_code = ERR_PERMISSION_DENIED;
-                        send(client_sock, &response, sizeof(Message), 0);
+                        send_complete_message(client_sock, &response);
                         log_message("NM", "Response to %s (%s:%d): %s failed - permission denied",
                                     msg.username, client_ip, client_port,
                                     msg.operation == OP_READ ? "READ" : "STREAM");
@@ -2662,7 +2796,7 @@ void* handle_client(void *arg) {
                         } else {
                             sprintf(response.data, "%s %d", ss->ip, ss->client_port);
                         }
-                        send(client_sock, &response, sizeof(Message), 0);
+                        send_complete_message(client_sock, &response);
 
                         // Update last accessed
                         nm.files[idx].last_accessed = time(NULL);
@@ -2702,7 +2836,7 @@ void* handle_client(void *arg) {
                 if(idx == -1) {
                     response.operation = OP_ERROR;
                     response.error_code = ERR_FILE_NOT_FOUND;
-                    send(client_sock, &response, sizeof(Message), 0);
+                    send_complete_message(client_sock, &response);
                     log_message("NM", "Response to %s (%s:%d): %s failed - file not found",
                                 msg.username, client_ip, client_port,
                                 msg.operation == OP_WRITE ? "WRITE" : "UNDO");
@@ -2713,7 +2847,7 @@ void* handle_client(void *arg) {
                        strcmp(nm.files[idx].folder_path, folder_path_from_filename) != 0) {
                         response.operation = OP_ERROR;
                         response.error_code = ERR_FILE_NOT_FOUND;
-                        send(client_sock, &response, sizeof(Message), 0);
+                        send_complete_message(client_sock, &response);
                         pthread_mutex_unlock(&nm.lock);
                         break;
                     }
@@ -2722,7 +2856,7 @@ void* handle_client(void *arg) {
                     if(!check_permission(actual_filename, msg.username, ACCESS_WRITE)) {
                         response.operation = OP_ERROR;
                         response.error_code = ERR_PERMISSION_DENIED;
-                        send(client_sock, &response, sizeof(Message), 0);
+                        send_complete_message(client_sock, &response);
                         log_message("NM", "Response to %s (%s:%d): %s failed - permission denied",
                                     msg.username, client_ip, client_port,
                                     msg.operation == OP_WRITE ? "WRITE" : "UNDO");
@@ -2747,7 +2881,7 @@ void* handle_client(void *arg) {
                         } else {
                             sprintf(response.data, "%s %d", ss->ip, ss->client_port);
                         }
-                        send(client_sock, &response, sizeof(Message), 0);
+                        send_complete_message(client_sock, &response);
 
                         // Update metadata immediately
                         nm.files[idx].last_accessed = time(NULL);
