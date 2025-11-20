@@ -2,6 +2,10 @@
 
 ## Where Are Logs?
 
+
+
+
+
 Logs are stored in the `logs/` directory:
 - **Name Server logs**: `logs/nm.log`
 - **Storage Server logs**: `logs/ss.log`
