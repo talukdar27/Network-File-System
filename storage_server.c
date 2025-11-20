@@ -30,6 +30,56 @@ StorageServer ss;
 // Forward declarations
 void* send_heartbeat(void *arg);
 
+// Receive a complete Message structure - handles partial receives over network
+// Returns number of bytes received, or -1 on error, 0 on connection closed
+int recv_complete_message(int sock, Message *msg) {
+    // Initialize message to avoid garbage values
+    memset(msg, 0, sizeof(Message));
+    
+    size_t total_received = 0;
+    char *buffer = (char*)msg;
+    
+    while(total_received < sizeof(Message)) {
+        int bytes = recv(sock, buffer + total_received, sizeof(Message) - total_received, 0);
+        
+        if(bytes <= 0) {
+            // Connection closed or error
+            if(bytes == 0) {
+                return 0; // Connection closed gracefully
+            }
+            return -1; // Error occurred
+        }
+        
+        total_received += bytes;
+    }
+    
+    return total_received;
+}
+
+// Send a complete Message structure - handles partial sends over network
+// Returns number of bytes sent, or -1 on error
+int send_complete_message(int sock, const Message *msg) {
+    size_t total_sent = 0;
+    const char *buffer = (const char*)msg;
+    
+    while(total_sent < sizeof(Message)) {
+        int bytes = send(sock, buffer + total_sent, sizeof(Message) - total_sent, 0);
+        
+        if(bytes < 0) {
+            // Error occurred
+            if(errno == EAGAIN || errno == EWOULDBLOCK) {
+                // Would block - this shouldn't happen with blocking socket, but handle it
+                continue;
+            }
+            return -1; // Error occurred
+        }
+        
+        total_sent += bytes;
+    }
+    
+    return total_sent;
+}
+
 void init_storage_server(int nm_port, int client_port, const char *nm_ip) {
     ss.nm_port = nm_port;
     ss.client_port = client_port;
@@ -602,7 +652,7 @@ void handle_write(int client_sock, Message *msg) {
     // Receive word updates until ETIRW
     while(1) {
         Message update;
-        int bytes = recv(client_sock, &update, sizeof(Message), 0);
+        int bytes = recv_complete_message(client_sock, &update);
 
         if(bytes <= 0) {
             // Client disconnected - release lock
@@ -643,13 +693,16 @@ void handle_write(int client_sock, Message *msg) {
         int word_idx;
         char word_content[MAX_WORD_LENGTH];
 
+        // Re-initialize response for each iteration
+        memset(&response, 0, sizeof(Message));
+        
         // Find the first space to separate index from content
         char *space_pos = strchr(update.data, ' ');
         if(!space_pos) {
             response.operation = OP_ERROR;
             response.error_code = ERR_INVALID_OPERATION;
             sprintf(response.data, "Invalid format. Use: <index> <word> (received: '%s')", update.data);
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             continue;
         }
 
@@ -658,7 +711,7 @@ void handle_write(int client_sock, Message *msg) {
             response.operation = OP_ERROR;
             response.error_code = ERR_INVALID_OPERATION;
             strcpy(response.data, "Invalid format. Use: <index> <word>");
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             continue;
         }
 
@@ -675,18 +728,20 @@ void handle_write(int client_sock, Message *msg) {
 
         // Validate word index: must be non-negative and within reasonable bounds
         if(word_idx < 0) {
+            memset(&response, 0, sizeof(Message)); // Re-initialize
             response.operation = OP_ERROR;
             response.error_code = ERR_INDEX_OUT_OF_RANGE;
             sprintf(response.data, "Word index cannot be negative (got %d)", word_idx);
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             continue;
         }
 
         if(word_idx >= 200) {
+            memset(&response, 0, sizeof(Message)); // Re-initialize
             response.operation = OP_ERROR;
             response.error_code = ERR_INDEX_OUT_OF_RANGE;
             sprintf(response.data, "Word index out of range (max 199, got %d)", word_idx);
-            send(client_sock, &response, sizeof(Message), 0);
+            send_complete_message(client_sock, &response);
             continue;
         }
 
@@ -761,10 +816,11 @@ void handle_write(int client_sock, Message *msg) {
             // When inserting at index N where N >= word_count, insert at position N
             // Gaps (empty words) between word_count and N will be skipped during rebuild
             if(word_idx >= 200) {
+                memset(&response, 0, sizeof(Message)); // Re-initialize
                 response.operation = OP_ERROR;
                 response.error_code = ERR_INDEX_OUT_OF_RANGE;
                 sprintf(response.data, "Word index out of range (max 199, got %d)", word_idx);
-                send(client_sock, &response, sizeof(Message), 0);
+                send_complete_message(client_sock, &response);
                 continue;
             }
 
@@ -789,6 +845,7 @@ void handle_write(int client_sock, Message *msg) {
             }
         }
 
+        memset(&response, 0, sizeof(Message)); // Re-initialize for each response
         response.operation = OP_ACK;
         response.error_code = ERR_SUCCESS;
 
@@ -798,7 +855,7 @@ void handle_write(int client_sock, Message *msg) {
             strcpy(response.data, "ACK");
         }
 
-        send(client_sock, &response, sizeof(Message), 0);
+        send_complete_message(client_sock, &response);
     }
 
     // Rebuild the sentence from words array
