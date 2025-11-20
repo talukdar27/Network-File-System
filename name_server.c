@@ -684,50 +684,7 @@ void handle_create(int client_sock, Message *msg) {
         strcpy(actual_filename, msg->filename);
     }
 
-    // Create file metadata
-    FileMetadata *file = &nm.files[nm.file_count];
-    strcpy(file->filename, actual_filename);
-    strcpy(file->folder_path, folder_path);
-    strcpy(file->owner, msg->username);
-    file->created = time(NULL);
-    file->last_modified = file->created;
-    file->last_accessed = file->created;
-    strcpy(file->last_accessed_by, msg->username);
-    file->size = 0;
-    file->access_count = 0;
-    file->ss_index = ss_idx;
-    // Assign replica SS (round-robin, next SS after primary)
-    if(nm.ss_count > 1) {
-        file->replica_ss_index = (ss_idx + 1) % nm.ss_count;
-    } else {
-        file->replica_ss_index = -1; // No replica available
-    }
-
-    trie_insert(nm.file_trie, actual_filename, nm.file_count);
-    ss_add_file(ss_idx, actual_filename);
-    nm.file_count++;
-
-    // If folder path exists, ensure folder is registered
-    if(folder_path[0] != '\0') {
-        // Check if folder already exists
-        int folder_exists = 0;
-        for(int i = 0; i < nm.folder_count; i++) {
-            if(strcmp(nm.folders[i].folder_path, folder_path) == 0) {
-                folder_exists = 1;
-                break;
-            }
-        }
-        if(!folder_exists && nm.folder_count < MAX_FILES) {
-            FolderMetadata *folder = &nm.folders[nm.folder_count++];
-            strcpy(folder->folder_path, folder_path);
-            strcpy(folder->owner, msg->username);
-            folder->created = time(NULL);
-        }
-    }
-
-    save_metadata();
-
-    // Forward to storage server - send actual filename
+    // Forward to storage server FIRST - only create metadata after SS confirms success
     StorageServerInfo *ss = &nm.storage_servers[ss_idx];
     log_message("NM", "Connecting to SS%d at %s:%d for CREATE %s", ss_idx, ss->ip, ss->nm_port, actual_filename);
     
@@ -747,7 +704,8 @@ void handle_create(int client_sock, Message *msg) {
             strcpy(ss_msg.data, folder_path); // Pass folder path to SS
         }
         if(send_complete_message(ss_sock, &ss_msg) < 0) {
-            log_message("NM", "Failed to send CREATE request to SS%d: %s", ss_idx, strerror(errno));
+            log_message("NM", "Failed to send CREATE request to SS%d at %s:%d: %s", ss_idx, ss->ip, ss->nm_port, strerror(errno));
+            memset(&response, 0, sizeof(Message)); // Ensure clean response
             response.operation = OP_ERROR;
             response.error_code = ERR_SERVER_ERROR;
             strcpy(response.data, "Failed to communicate with storage server");
@@ -759,22 +717,81 @@ void handle_create(int client_sock, Message *msg) {
                 response.operation = OP_ERROR;
                 response.error_code = ERR_SERVER_ERROR;
                 strcpy(response.data, "Storage server connection lost");
-            } else if(response.error_code == ERR_SUCCESS) {
-                // Ensure response.data is properly set (forward SS response but ensure it's valid)
-                if(response.data[0] == '\0') {
-                    strcpy(response.data, "File Created Successfully!");
+            } else {
+                // Handle both success and error responses from Storage Server
+                if(response.error_code == ERR_SUCCESS) {
+                    // Storage Server confirmed success - NOW create metadata
+                    FileMetadata *file = &nm.files[nm.file_count];
+                    strcpy(file->filename, actual_filename);
+                    strcpy(file->folder_path, folder_path);
+                    strcpy(file->owner, msg->username);
+                    file->created = time(NULL);
+                    file->last_modified = file->created;
+                    file->last_accessed = file->created;
+                    strcpy(file->last_accessed_by, msg->username);
+                    file->size = 0;
+                    file->access_count = 0;
+                    file->ss_index = ss_idx;
+                    // Assign replica SS (round-robin, next SS after primary)
+                    if(nm.ss_count > 1) {
+                        file->replica_ss_index = (ss_idx + 1) % nm.ss_count;
+                    } else {
+                        file->replica_ss_index = -1; // No replica available
+                    }
+
+                    trie_insert(nm.file_trie, actual_filename, nm.file_count);
+                    ss_add_file(ss_idx, actual_filename);
+                    nm.file_count++;
+
+                    // If folder path exists, ensure folder is registered
+                    if(folder_path[0] != '\0') {
+                        // Check if folder already exists
+                        int folder_exists = 0;
+                        for(int i = 0; i < nm.folder_count; i++) {
+                            if(strcmp(nm.folders[i].folder_path, folder_path) == 0) {
+                                folder_exists = 1;
+                                break;
+                            }
+                        }
+                        if(!folder_exists && nm.folder_count < MAX_FILES) {
+                            FolderMetadata *folder = &nm.folders[nm.folder_count++];
+                            strcpy(folder->folder_path, folder_path);
+                            strcpy(folder->owner, msg->username);
+                            folder->created = time(NULL);
+                        }
+                    }
+
+                    save_metadata();
+                    
+                    // Ensure response.data is properly set (forward SS response but ensure it's valid)
+                    if(response.data[0] == '\0') {
+                        strcpy(response.data, "File Created Successfully!");
+                    }
+                    // Ensure operation is OP_ACK for success
+                    response.operation = OP_ACK;
+                } else {
+                    // Storage Server returned an error - don't create metadata
+                    // Ensure we have a proper error message
+                    if(response.data[0] == '\0') {
+                        strcpy(response.data, "Storage server error");
+                    }
+                    // Ensure operation is OP_ERROR
+                    response.operation = OP_ERROR;
                 }
             }
         }
         close(ss_sock);
     } else {
-        log_message("NM", "Failed to connect to SS%d at %s:%d for CREATE: %s", ss_idx, nm.storage_servers[ss_idx].ip, nm.storage_servers[ss_idx].nm_port, strerror(errno));
-        memset(&response, 0, sizeof(Message)); // Re-initialize
+        log_message("NM", "Failed to connect to SS%d at %s:%d for CREATE %s: %s", ss_idx, ss->ip, ss->nm_port, actual_filename, strerror(errno));
+        memset(&response, 0, sizeof(Message)); // Re-initialize to ensure clean response
         response.operation = OP_ERROR;
         response.error_code = ERR_SERVER_ERROR;
         strcpy(response.data, "Failed to connect to storage server");
     }
 
+    // Ensure response.data is always null-terminated and valid before sending
+    response.data[MAX_BUFFER_SIZE - 1] = '\0';
+    
     send_complete_message(client_sock, &response);
 
     // Log with verification of SS info
