@@ -1876,7 +1876,7 @@ void register_with_nm() {
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in nm_addr;
     nm_addr.sin_family = AF_INET;
-    nm_addr.sin_port = htons(8080); // NM port
+    nm_addr.sin_port = htons(NM_PORT); // Use constant from common.h
     inet_pton(AF_INET, ss.nm_ip, &nm_addr.sin_addr);
 
     int retries = 5;
@@ -1889,7 +1889,7 @@ void register_with_nm() {
     }
 
     if(retries == 0) {
-        log_message("SS", "Failed to connect to Name Server at %s:8080", ss.nm_ip);
+        log_message("SS", "Failed to connect to Name Server at %s:%d", ss.nm_ip, NM_PORT);
         exit(1);
     }
 

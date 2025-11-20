@@ -2,9 +2,12 @@
 #include <signal.h>
 #include <sys/time.h>
 #include <ctype.h>
+#include <errno.h>
+#include <ifaddrs.h>
+#include <netdb.h>
 
-#define NM_IP "127.0.0.1"
-#define NM_PORT 8080
+#define NM_IP "127.0.0.1"  // Default, can be overridden with NM_IP environment variable
+// NM_PORT is now defined in common.h, can be overridden with NM_PORT environment variable
 #define SESSION_TIMEOUT 300  // 5 minutes
 #define KEEPALIVE_INTERVAL 60 // 1 minute
 
@@ -109,6 +112,20 @@ int validate_username(const char *username) {
     return 1;
 }
 
+// Get the actual IP address of this client machine from a connected socket
+// This gets the IP that was actually used for the connection
+void get_client_ip_from_socket(int sock, char *client_ip, size_t ip_len) {
+    struct sockaddr_in local_addr;
+    socklen_t addr_len = sizeof(local_addr);
+    
+    if (getsockname(sock, (struct sockaddr*)&local_addr, &addr_len) == 0) {
+        inet_ntop(AF_INET, &local_addr.sin_addr, client_ip, ip_len);
+    } else {
+        strncpy(client_ip, "127.0.0.1", ip_len - 1);
+        client_ip[ip_len - 1] = '\0';
+    }
+}
+
 void init_client() {
     printf("Enter your username: ");
     fgets(client.username, MAX_USERNAME, stdin);
@@ -128,7 +145,17 @@ void init_client() {
         strcpy(client.nm_ip, NM_IP);
     }
 
-    client.nm_port = NM_PORT;
+    // Check for NM_PORT environment variable, otherwise use default from common.h
+    char *nm_port_env = getenv("NM_PORT");
+    if(nm_port_env) {
+        client.nm_port = atoi(nm_port_env);
+        if(client.nm_port <= 0 || client.nm_port > 65535) {
+            printf("Invalid NM_PORT environment variable: %s. Using default %d\n", nm_port_env, NM_PORT);
+            client.nm_port = NM_PORT;
+        }
+    } else {
+        client.nm_port = NM_PORT;
+    }
     client.session_active = 1;
     update_activity();
 
@@ -136,37 +163,60 @@ void init_client() {
 
     // Register with NM
     int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        printf("❌ Failed to create socket: %s\n", strerror(errno));
+        exit(1);
+    }
+    
     struct sockaddr_in nm_addr;
     nm_addr.sin_family = AF_INET;
     nm_addr.sin_port = htons(client.nm_port);
-    inet_pton(AF_INET, client.nm_ip, &nm_addr.sin_addr);
+    
+    if (inet_pton(AF_INET, client.nm_ip, &nm_addr.sin_addr) <= 0) {
+        printf("❌ Invalid Name Server IP address: %s\n", client.nm_ip);
+        close(sock);
+        exit(1);
+    }
 
-    // Set connection timeout
+    // Set connection timeout (increased for network connections)
     struct timeval timeout;
-    timeout.tv_sec = 5;
+    timeout.tv_sec = 10;  // Increased from 5 to 10 seconds
     timeout.tv_usec = 0;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
     if(connect(sock, (struct sockaddr*)&nm_addr, sizeof(nm_addr)) < 0) {
-        printf("❌ Failed to connect to Name Server\n");
+        printf("❌ Failed to connect to Name Server at %s:%d\n", client.nm_ip, client.nm_port);
+        printf("   Error: %s\n", strerror(errno));
+        printf("   Possible causes:\n");
+        printf("   - Name Server is not running\n");
+        printf("   - Firewall is blocking port %d\n", client.nm_port);
+        printf("   - Wrong IP address (check with: ifconfig)\n");
+        printf("   - Network connectivity issue\n");
+        close(sock);
         exit(1);
     }
 
+    // Get the actual client IP address from the connected socket
+    char client_ip[INET_ADDRSTRLEN];
+    get_client_ip_from_socket(sock, client_ip, sizeof(client_ip));
+    
     Message msg;
     msg.operation = OP_REGISTER_CLIENT;
     strcpy(msg.username, client.username);
-    sprintf(msg.data, "127.0.0.1 9999");
+    // Port 9999 is a placeholder - clients don't listen for connections
+    // The actual connection port is detected by the server via getpeername()
+    sprintf(msg.data, "%s 9999", client_ip);  // Use actual client IP instead of 127.0.0.1
 
     if(send(sock, &msg, sizeof(Message), 0) < 0) {
-        printf("❌ Failed to register with Name Server\n");
+        printf("❌ Failed to register with Name Server: %s\n", strerror(errno));
         close(sock);
         exit(1);
     }
 
     Message response;
     if(recv(sock, &response, sizeof(Message), 0) <= 0) {
-        printf("❌ No response from Name Server\n");
+        printf("❌ No response from Name Server: %s\n", strerror(errno));
         close(sock);
         exit(1);
     }
@@ -190,7 +240,7 @@ int connect_to_nm() {
     nm_addr.sin_port = htons(client.nm_port);
     inet_pton(AF_INET, client.nm_ip, &nm_addr.sin_addr);
 
-    // Set timeout
+    // Set timeout (increased for network connections)
     struct timeval timeout;
     timeout.tv_sec = 10;
     timeout.tv_usec = 0;

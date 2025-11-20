@@ -29,6 +29,9 @@
 #define MAX_REQUESTS 200
 #define MAX_CHECKPOINTS 50
 
+// Network constants
+#define NM_PORT 8080  // Default Name Server port
+
 // Logging constants
 #define LOG_DIR "logs"
 #define NM_LOG_FILE "logs/nm.log"

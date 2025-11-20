@@ -1,7 +1,7 @@
 #include "common.h"
 #include <signal.h>
 
-#define NM_PORT 8080
+// NM_PORT is now defined in common.h
 #define METADATA_FILE "nm_metadata.dat"
 #define CLIENTS_FILE "nm_clients.dat"  // Add this
 #define REQUESTS_FILE "nm_requests.dat"
