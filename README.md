@@ -14,6 +14,8 @@ A simplified, shared document system (similar to Google Docs) built from scratch
 - [Technical Details](#technical-details)
 - [Testing](#testing)
 - [Project Status](#project-status)
+- [Assumptions](#assumptions)
+- [LLM Usage Statement](#llm-usage-statement)
 
 ## Architecture
 
@@ -107,7 +109,16 @@ make
 
 ## Running the System
 
+### Prerequisites
+
+Before running the system, ensure:
+1. All executables are built (run `make` if not already done)
+2. Port 8080 is available for the Name Server
+3. You have write permissions in the current directory (for logs and storage)
+
 ### Step 1: Start the Name Server
+
+Open a terminal and run:
 
 ```bash
 ./name_server
@@ -119,7 +130,13 @@ Starting Name Server on port 8080...
 [timestamp][NM] Name Server started successfully
 ```
 
+**Note:** The Name Server port can be configured by modifying `NM_PORT` in `common.h` before building, or by setting the `NM_PORT` environment variable (if supported).
+
+**Keep this terminal open** - the Name Server must remain running for the system to function.
+
 ### Step 2: Start Storage Server(s)
+
+Open a new terminal and run:
 
 ```bash
 ./storage_server <nm_port> <client_port> <nm_ip>
@@ -128,16 +145,29 @@ Starting Name Server on port 8080...
 **Parameters:**
 - `nm_port`: Port for Name Server communication (e.g., 9001)
 - `client_port`: Port for client connections (e.g., 9002)
-- `nm_ip`: IP address of Name Server (e.g., 127.0.0.1)
+- `nm_ip`: IP address of Name Server (e.g., 127.0.0.1 for localhost)
 
-**Example:**
+**Example (single Storage Server):**
 ```bash
 ./storage_server 9001 9002 127.0.0.1
 ```
 
-You can start multiple Storage Servers for load distribution. The Name Server will distribute files across available Storage Servers using round-robin.
+**Example (multiple Storage Servers for fault tolerance):**
+```bash
+# Terminal 2
+./storage_server 9001 9002 127.0.0.1
+
+# Terminal 3 (different ports)
+./storage_server 9003 9004 127.0.0.1
+```
+
+You can start multiple Storage Servers for load distribution and fault tolerance. The Name Server will distribute files across available Storage Servers using round-robin.
+
+**Keep Storage Server terminals open** - they must remain running to serve files.
 
 ### Step 3: Start Client(s)
+
+Open a new terminal for each client and run:
 
 ```bash
 ./client
@@ -148,52 +178,51 @@ You'll be prompted to enter your username:
 Enter your username: alice
 Connecting to Name Server...
 ✓ Connected to Name Server as alice
-```## Running the System
+Client>
+```
 
-### Step 1: Start the Name Server
+**Multiple clients can run simultaneously** with different usernames. Each client operates independently and can perform operations based on their access permissions.
+
+### Quick Start Example
+
+Here's a complete example session:
 
 ```bash
+# Terminal 1: Name Server
 ./name_server
-```
 
-The Name Server starts on port **8080** by default. You should see:
-```
-Starting Name Server on port 8080...
-[timestamp][NM] Name Server started successfully
-```
-
-### Step 2: Start Storage Server(s)
-
-```bash
-./storage_server <nm_port> <client_port> <nm_ip>
-```
-
-**Parameters:**
-- `nm_port`: Port for Name Server communication (e.g., 9001)
-- `client_port`: Port for client connections (e.g., 9002)
-- `nm_ip`: IP address of Name Server (e.g., 127.0.0.1)
-
-**Example:**
-```bash
+# Terminal 2: Storage Server
 ./storage_server 9001 9002 127.0.0.1
+
+# Terminal 3: Client 1 (alice)
+./client
+# Enter username: alice
+CREATE document.txt
+WRITE document.txt 0
+0 Hello
+1 World.
+ETIRW
+READ document.txt
+
+# Terminal 4: Client 2 (bob)
+./client
+# Enter username: bob
+VIEW -a
+REQUESTACCESS -R document.txt alice
 ```
 
-You can start multiple Storage Servers for load distribution. The Name Server will distribute files across available Storage Servers using round-robin.
+### Environment Variables
 
-### Step 3: Start Client(s)
+The following environment variables can be used to configure the client (if supported):
+- `NM_IP`: Override default Name Server IP (default: 127.0.0.1)
+- `NM_PORT`: Override default Name Server port (default: 8080)
 
+Example:
 ```bash
+export NM_IP=192.168.1.100
+export NM_PORT=8080
 ./client
 ```
-
-You'll be prompted to enter your username:
-```
-Enter your username: alice
-Connecting to Name Server...
-✓ Connected to Name Server as alice
-```
-
-Multiple clients can run simultaneously with different usernames.
 
 ## Client Commands
 
@@ -386,7 +415,7 @@ VIEWFOLDER <foldername>
 ```
 Lists all files directly within the specified folder (not nested subfolders).
 
-**Note**: Files in folders can be accessed using path notation: `folder/file.txt` or `folder/subfolder/file.txt`.
+**Note**: Files in folders can be accessed using just the filename (e.g., `file.txt`) or with the folder path for clarity (e.g., `folder/file.txt`). The system identifies files by filename only, so the folder path is optional when accessing files. However, folder paths are useful for organization and are displayed when using `VIEW -a` to see all files.
 
 ### Checkpoints (Bonus Feature)
 
@@ -701,6 +730,197 @@ The test suite covers:
 - Ensure folder path is correct (e.g., `projects/file.txt` not `projects\file.txt`)
 - Use `VIEWFOLDER` to list files in a folder
 - Check that file exists using `VIEW -a` to see all files including folder files
+
+## Assumptions
+
+This implementation makes the following assumptions and design decisions:
+
+### Network and Communication Assumptions
+
+1. **Default Name Server Configuration:**
+   - Default IP: `127.0.0.1` (localhost)
+   - Default Port: `8080`
+   - Can be overridden via environment variables (`NM_IP`, `NM_PORT`) in client
+
+2. **Network Protocol:**
+   - TCP sockets are used for all communication
+   - Socket timeout: 10 seconds for most operations
+   - Connection timeout: 10 seconds for client connections
+   - Listen queue size: 50 connections
+
+3. **Single Name Server:**
+   - Only one Name Server instance is assumed to be running
+   - Name Server failure is out of scope (system must be restarted)
+   - No Name Server failover or replication
+
+### System Limits and Constraints
+
+4. **Maximum Limits (defined in `common.h`):**
+   - Maximum files: 1000 (`MAX_FILES`)
+   - Maximum clients: 100 (`MAX_CLIENTS`)
+   - Maximum storage servers: 50 (`MAX_STORAGE_SERVERS`)
+   - Maximum filename length: 255 characters (`MAX_FILENAME`)
+   - Maximum path length: 511 characters (`MAX_PATH_LENGTH`)
+   - Maximum username length: 63 characters (`MAX_USERNAME`)
+   - Maximum access list entries: 50 per file (`MAX_ACCESS_LIST`)
+   - Maximum access requests: 200 (`MAX_REQUESTS`)
+   - Maximum checkpoints: 50 per file (`MAX_CHECKPOINTS`)
+   - Maximum sentence length: 2047 characters (`MAX_SENTENCE_LENGTH`)
+   - Maximum word length: 127 characters (`MAX_WORD_LENGTH`)
+
+5. **Performance Parameters:**
+   - LRU cache size: 100 entries (`CACHE_SIZE`)
+   - Trie children: 256 (for ASCII character support)
+   - Buffer size: 8192 bytes (`MAX_BUFFER_SIZE`)
+
+### Timing and Timeout Assumptions
+
+6. **Timeout Values:**
+   - Sentence lock timeout: 30 seconds (`LOCK_TIMEOUT`)
+   - Heartbeat interval: 5 seconds (Storage Server sends heartbeat every 5 seconds)
+   - Heartbeat timeout: 15 seconds (Name Server marks SS as down after 15 seconds without heartbeat)
+   - Client session timeout: 300 seconds (5 minutes of inactivity)
+   - Keepalive interval: 60 seconds (1 minute)
+   - Socket operation timeout: 10 seconds
+   - Streaming delay: 0.1 seconds between words
+
+### File System Assumptions
+
+7. **File Format:**
+   - Files are text-only (ASCII characters)
+   - Sentence delimiters: `.`, `!`, `?` (every occurrence creates a sentence boundary, even in words like "e.g.")
+   - Words are sequences of ASCII characters separated by spaces
+   - No file size limit is enforced (system handles variable file sizes)
+
+8. **File Storage:**
+   - Files stored in `storage/` directory (created automatically)
+   - Folder files stored in `storage/<folder>/` subdirectories
+   - Undo data stored in `.undo` files alongside original files
+   - Checkpoints stored in `storage/checkpoints/<filename>/<tag>/` directories
+   - Temporary files use `.tmp` extension during atomic writes
+
+9. **Filename Validation:**
+   - Invalid characters: `\`, `:`, `*`, `?`, `"`, `<`, `>`, `|`
+   - Forward slash (`/`) allowed for folder paths
+   - Cannot start or end with `/`
+   - Cannot contain consecutive slashes (`//`)
+   - Filename part (after last `/`) cannot be empty
+
+10. **File Identification and Folder Paths:**
+   - **Files are identified by filename only, not by folder path**
+   - The trie data structure uses the actual filename (without folder path) as the lookup key
+   - Folder path is stored separately as metadata
+   - **You cannot have duplicate filenames in different folders** - each filename must be unique across the entire system
+   - When accessing files (READ, WRITE, DELETE, etc.), you can use just the filename without specifying the folder path
+   - If a folder path is provided in the command (e.g., `READ folder/file.txt`), it is used for verification but the file is still found by filename only
+   - The folder path is optional when accessing files - it's primarily used for organization and display purposes
+   - Example: If `file.txt` is in folder `projects`, you can access it with `READ file.txt` or `READ projects/file.txt` - both will work, but the system finds it by filename `file.txt` only
+
+### Concurrency Assumptions
+
+11. **Locking Behavior:**
+    - Sentence-level locking (each sentence can be locked independently)
+    - Locks are automatically released after 30 seconds (stale lock cleanup)
+    - Locks are released when client disconnects
+    - Multiple users can edit different sentences simultaneously
+    - Write operations use temporary files for atomicity
+
+12. **Replication:**
+    - Asynchronous replication (Name Server doesn't wait for replica acknowledgments)
+    - Round-robin distribution of files across Storage Servers
+    - Replication happens automatically for all write operations
+
+### User and Access Control Assumptions
+
+13. **Username Validation:**
+    - Username cannot be empty
+    - Username length must be less than `MAX_USERNAME` (64 characters)
+    - Usernames are case-sensitive
+    - No special validation beyond length check
+
+14. **Access Control:**
+    - File owner always has read and write access (cannot be removed)
+    - Write access automatically includes read access
+    - Only file owner can grant/revoke access
+    - Access control is enforced at Name Server level before operations
+
+### Platform Assumptions
+
+15. **Operating System:**
+    - POSIX-compliant system (Linux/macOS)
+    - pthread library available
+    - Standard C library functions available
+    - Network socket support (TCP/IP)
+
+16. **IP Address Detection:**
+    - System attempts to auto-detect IP address
+    - Falls back to `127.0.0.1` if detection fails
+    - Special handling for localhost (`127.0.0.1` and `::1`) for single-device mode
+    - Ignores link-local addresses (`169.254.x.x`)
+
+### Data Persistence Assumptions
+
+17. **Metadata Storage:**
+    - Name Server metadata: `nm_metadata.dat`
+    - Client registry: `nm_clients.dat`
+    - Access requests: `nm_requests.dat`
+    - All metadata files are in the current working directory
+    - Metadata is saved after every modification operation
+
+18. **Logging:**
+    - Log directory: `logs/` (created automatically)
+    - Name Server logs: `logs/nm.log`
+    - Storage Server logs: `logs/ss.log`
+    - Logs are appended (not overwritten)
+    - Log format: `[YYYY-MM-DD HH:MM:SS][COMPONENT] Message`
+
+### Error Handling Assumptions
+
+19. **Error Codes:**
+    - Comprehensive error code system (0-9) defined in `common.h`
+    - Error messages are user-friendly and descriptive
+    - Connection errors are handled gracefully with appropriate messages
+
+### Undo Assumptions
+
+20. **Undo Functionality:**
+    - Single-level undo only (as per specification)
+    - Undo is file-specific, not user-specific
+    - Any user can undo any user's last change
+    - Undo data stored at Storage Server level
+    - Undo information saved before each write operation
+
+### Execution Assumptions
+
+21. **EXEC Command:**
+    - Commands executed on Name Server (not Storage Server)
+    - Each sentence becomes a separate command line
+    - Sentence delimiters (`.`, `!`, `?`) are removed before execution
+    - Output is streamed back to client as-is
+
+### Testing Assumptions
+
+22. **Test Environment:**
+    - Test script (`test.sh`) assumes servers are running
+    - Tests can be run with single or multiple Storage Servers
+    - Test script uses `expect` for automated client interaction
+
+## LLM Usage Statement
+
+**Important:** This project was developed with the assistance of Large Language Models (LLMs). The implementation includes code, design decisions, and documentation that were generated or refined using AI-powered coding assistants.
+
+While LLMs were used as development tools, all code has been reviewed, tested, and integrated into a cohesive system. The final implementation represents a working distributed file system that meets the project specifications.
+
+**Note:** We have used Claude code during development, but were unable to export the chat conversations. The chat history can be shown during evaluation if needed.
+
+Key areas where LLMs were utilized:
+- Initial code structure and boilerplate
+- Implementation of complex features (fault tolerance, replication, checkpointing)
+- Debugging and error handling
+- Code refactoring and optimization
+- Documentation generation
+
+All code follows the project requirements and specifications, and the system has been tested to ensure correct functionality.
 
 ## License
 
